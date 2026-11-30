@@ -1,11 +1,7 @@
 package com.gmaingret.notes.presentation.bullet
 
 import android.app.Application
-import android.app.DownloadManager
-import android.content.Context
 import android.net.Uri
-import android.os.Environment
-import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.gmaingret.notes.data.local.BulletCache
@@ -130,20 +126,19 @@ class BulletTreeViewModel @Inject constructor(
     private val _bookmarkedBulletIds = MutableStateFlow<Set<String>>(emptySet())
     val bookmarkedBulletIds: StateFlow<Set<String>> = _bookmarkedBulletIds.asStateFlow()
 
-    /** Lazily loaded attachments per bullet ID. Only populated after first expansion. */
-    private val _attachments = MutableStateFlow<Map<String, List<Attachment>>>(emptyMap())
-    val attachments: StateFlow<Map<String, List<Attachment>>> = _attachments.asStateFlow()
-
-    /** Bullet IDs whose attachment list is currently expanded. */
-    private val _expandedAttachments = MutableStateFlow<Set<String>>(emptySet())
-    val expandedAttachments: StateFlow<Set<String>> = _expandedAttachments.asStateFlow()
-
-    /**
-     * When non-null, the UI should open a file picker for this bullet ID.
-     * Cleared after the picker is launched (set to null by the UI).
-     */
-    private val _pendingAttachmentBulletId = MutableStateFlow<String?>(null)
-    val pendingAttachmentBulletId: StateFlow<String?> = _pendingAttachmentBulletId.asStateFlow()
+    /** Attachment lists, expansion and upload/download/delete (see [BulletAttachments]). */
+    private val bulletAttachments = BulletAttachments(
+        scope = viewModelScope,
+        application = application,
+        getAttachmentsUseCase = getAttachmentsUseCase,
+        uploadAttachmentUseCase = uploadAttachmentUseCase,
+        deleteAttachmentUseCase = deleteAttachmentUseCase,
+        tokenStore = tokenStore,
+        showMessage = { _snackbarMessage.emit(it) }
+    )
+    val attachments: StateFlow<Map<String, List<Attachment>>> = bulletAttachments.attachments
+    val expandedAttachments: StateFlow<Set<String>> = bulletAttachments.expanded
+    val pendingAttachmentBulletId: StateFlow<String?> = bulletAttachments.pendingUploadBulletId
 
     /** Whether a pull-to-refresh is currently in progress (used by Plan 04). */
     private val _isRefreshing = MutableStateFlow(false)
@@ -315,9 +310,7 @@ class BulletTreeViewModel @Inject constructor(
                     }
                     // Load attachments for all bullets in parallel
                     bullets.forEach { bullet ->
-                        if (bullet.id !in _attachments.value) {
-                            loadAttachments(bullet.id)
-                        }
+                        bulletAttachments.loadIfMissing(bullet.id)
                     }
                 },
                 onFailure = { e ->
@@ -837,129 +830,13 @@ class BulletTreeViewModel @Inject constructor(
         }
     }
 
-    /**
-     * Toggles the attachment expansion for [bulletId].
-     *
-     * If collapsing: removes from expanded set.
-     * If expanding: adds to expanded set and lazy-loads attachments if not already loaded.
-     */
-    fun toggleAttachmentExpansion(bulletId: String) {
-        val current = _expandedAttachments.value
-        if (bulletId in current) {
-            _expandedAttachments.value = current - bulletId
-        } else {
-            _expandedAttachments.value = current + bulletId
-            if (bulletId !in _attachments.value) {
-                loadAttachments(bulletId)
-            }
-        }
-    }
-
-    /**
-     * Loads attachments for [bulletId] from the server and caches in [_attachments].
-     */
-    private fun loadAttachments(bulletId: String) {
-        viewModelScope.launch {
-            getAttachmentsUseCase(bulletId).onSuccess { list ->
-                _attachments.value = _attachments.value + (bulletId to list)
-            }
-        }
-    }
-
-    /**
-     * Downloads [attachment] via DownloadManager with auth header.
-     *
-     * Retrieves the access token from [TokenStore] (suspend), then enqueues the download.
-     * The DownloadManager handles progress notification and filesystem placement.
-     */
-    fun downloadAttachment(attachment: Attachment) {
-        viewModelScope.launch {
-            val token = tokenStore.getAccessToken() ?: return@launch
-            val request = DownloadManager.Request(Uri.parse(attachment.downloadUrl))
-                .setTitle(attachment.filename)
-                .setDescription("Downloading...")
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, attachment.filename)
-                .addRequestHeader("Authorization", "Bearer $token")
-            val dm = getApplication<Application>().getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-            dm.enqueue(request)
-        }
-    }
-
-    /**
-     * Signals the UI to open a file picker for [bulletId].
-     * The UI reads [pendingAttachmentBulletId] and launches the file picker,
-     * then calls [clearPendingAttachmentBulletId] and [uploadAttachment].
-     */
-    fun requestAttachmentUpload(bulletId: String) {
-        _pendingAttachmentBulletId.value = bulletId
-    }
-
-    /**
-     * Clears the pending file picker signal after the UI has launched the picker.
-     */
-    fun clearPendingAttachmentBulletId() {
-        _pendingAttachmentBulletId.value = null
-    }
-
-    /**
-     * Uploads a file (from a content URI obtained via file picker) as an attachment
-     * on [bulletId]. On success, reloads the attachment list for that bullet and
-     * expands the attachment section so the user sees the new file.
-     */
-    fun uploadAttachment(bulletId: String, uri: Uri) {
-        viewModelScope.launch {
-            val context = getApplication<Application>()
-            // Resolve filename and MIME type from the content URI
-            var filename = "attachment"
-            var mimeType = context.contentResolver.getType(uri) ?: "application/octet-stream"
-            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (cursor.moveToFirst() && nameIndex >= 0) {
-                    filename = cursor.getString(nameIndex)
-                }
-            }
-            uploadAttachmentUseCase(bulletId, uri, filename, mimeType).fold(
-                onSuccess = { newAttachment ->
-                    // Append to cached attachment list for this bullet
-                    val existing = _attachments.value[bulletId] ?: emptyList()
-                    _attachments.value = _attachments.value + (bulletId to existing + newAttachment)
-                    // Ensure the attachment section is expanded so user sees new file
-                    _expandedAttachments.value = _expandedAttachments.value + bulletId
-                    _snackbarMessage.emit("File uploaded successfully")
-                },
-                onFailure = {
-                    _snackbarMessage.emit("Upload failed: ${it.message}")
-                }
-            )
-        }
-    }
-
-    /**
-     * Deletes an attachment by ID. Optimistically removes it from the cached list for
-     * the attachment's bullet. Emits a snackbar on failure and reloads the attachment list.
-     */
-    fun deleteAttachment(attachment: Attachment) {
-        val bulletId = attachment.bulletId
-        // Optimistic removal
-        val existing = _attachments.value[bulletId] ?: emptyList()
-        _attachments.value = _attachments.value + (bulletId to existing.filter { it.id != attachment.id })
-
-        viewModelScope.launch {
-            deleteAttachmentUseCase(attachment.id).fold(
-                onSuccess = {
-                    // Attachment removed — local state already updated optimistically
-                },
-                onFailure = {
-                    // Revert: reload attachment list for this bullet
-                    _snackbarMessage.emit("Failed to remove attachment: ${it.message}")
-                    getAttachmentsUseCase(bulletId).onSuccess { attachments ->
-                        _attachments.value = _attachments.value + (bulletId to attachments)
-                    }
-                }
-            )
-        }
-    }
+    // Attachments — delegated to BulletAttachments
+    fun toggleAttachmentExpansion(bulletId: String) = bulletAttachments.toggleExpansion(bulletId)
+    fun downloadAttachment(attachment: Attachment) = bulletAttachments.download(attachment)
+    fun requestAttachmentUpload(bulletId: String) = bulletAttachments.requestUpload(bulletId)
+    fun clearPendingAttachmentBulletId() = bulletAttachments.clearPendingUpload()
+    fun uploadAttachment(bulletId: String, uri: Uri) = bulletAttachments.upload(bulletId, uri)
+    fun deleteAttachment(attachment: Attachment) = bulletAttachments.delete(attachment)
 
     /**
      * Refreshes bullets from server, setting [_isRefreshing] appropriately.

@@ -28,6 +28,12 @@ class TokenAuthenticator @Inject constructor(
     private val authApi: Lazy<AuthApi>
 ) : Authenticator {
 
+    companion object {
+        /** True when the server refused the refresh token (401/403), i.e. the session is really over. */
+        fun isSessionRejected(e: Throwable): Boolean =
+            e is retrofit2.HttpException && (e.code() == 401 || e.code() == 403)
+    }
+
     private val mutex = Mutex()
 
     override fun authenticate(route: Route?, response: Response): Request? {
@@ -72,8 +78,11 @@ class TokenAuthenticator @Inject constructor(
                         .header("Authorization", "Bearer ${refreshResponse.accessToken}")
                         .build()
                 } catch (e: Exception) {
-                    // Refresh failed — clear all tokens and propagate 401
-                    tokenStore.clearAll()
+                    // Only a refusal of the refresh token itself ends the session. A network
+                    // error or a 5xx (e.g. the server restarting during a deploy) must not log
+                    // the user out: keep the tokens and let this request fail; the next one
+                    // refreshes again.
+                    if (isSessionRejected(e)) tokenStore.clearAll()
                     null
                 }
             }

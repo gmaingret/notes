@@ -81,12 +81,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // Refresh handler for 401 interceptor: calls POST /api/auth/refresh and returns new token or null
   const refreshAccessToken = useCallback(async (): Promise<string | null> => {
-    try {
       const res = await fetch('/api/auth/refresh', {
         method: 'POST',
         credentials: 'include',
       });
-      if (!res.ok) return null;
+      // Only a refused refresh token ends the session (null → logout). A 5xx or a
+      // network error (e.g. the server restarting during a deploy) throws instead:
+      // the request fails but the user stays signed in and the next call retries.
+      if (res.status === 401 || res.status === 403) return null;
+      if (!res.ok) throw new Error(`Session refresh failed (HTTP ${res.status})`);
       const data = await res.json();
       if (data?.accessToken) {
         // Update React state — handleUnauthorized in client.ts will call setToken()
@@ -94,9 +97,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return data.accessToken;
       }
       return null;
-    } catch {
-      return null;
-    }
   }, []);
 
   // Logout handler for 401 interceptor: shows toast and clears auth state

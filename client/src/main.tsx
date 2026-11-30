@@ -8,6 +8,9 @@ import { Toaster } from 'sonner'
 import { AuthProvider } from './contexts/AuthContext'
 import App from './App'
 import './index.css'
+import { registerServiceWorker } from './sw-register'
+
+registerServiceWorker()
 
 const queryClient = new QueryClient({
   defaultOptions: {

@@ -138,40 +138,44 @@ fun FooterRow(documentId: String, context: Context, doneCount: Int = 0, undo: Wi
                 .height(1.dp)
                 .background(GlanceTheme.colors.outline)
         ) {}
-        Row(
-            modifier = GlanceModifier.fillMaxWidth().height(48.dp).padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
+        // The whole footer opens the add dialog; "+" sits in the middle.
+        Box(
+            modifier = GlanceModifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .clickable(actionStartActivity(addIntent)),
+            contentAlignment = Alignment.Center
         ) {
-            if (undo != null) {
-                FooterAction(
-                    label = "Undo",
-                    modifier = GlanceModifier.clickable(
-                        actionRunCallback<UndoDeleteActionCallback>(
-                            actionParametersOf(UndoDeleteActionCallback.BULLET_ID_PARAM to undo.bulletId)
+            Text(
+                text = "+",
+                style = TextStyle(
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = GlanceTheme.colors.primary
+                )
+            )
+            // Undo / Clear done keep their own click, on the left.
+            if (undo != null || doneCount > 0) {
+                Box(
+                    modifier = GlanceModifier.fillMaxWidth().height(48.dp).padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (undo != null) {
+                        FooterAction(
+                            label = "Undo",
+                            modifier = GlanceModifier.clickable(
+                                actionRunCallback<UndoDeleteActionCallback>(
+                                    actionParametersOf(UndoDeleteActionCallback.BULLET_ID_PARAM to undo.bulletId)
+                                )
+                            )
                         )
-                    )
-                )
-            } else if (doneCount > 0) {
-                FooterAction(
-                    label = "Clear done ($doneCount)",
-                    modifier = GlanceModifier.clickable(actionRunCallback<ClearDoneActionCallback>())
-                )
-            }
-            Spacer(GlanceModifier.defaultWeight())
-            Box(
-                modifier = GlanceModifier
-                    .size(48.dp)
-                    .clickable(actionStartActivity(addIntent)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "+",
-                    style = TextStyle(
-                        fontSize = 28.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = GlanceTheme.colors.primary
-                    )
-                )
+                    } else {
+                        FooterAction(
+                            label = "Clear done ($doneCount)",
+                            modifier = GlanceModifier.clickable(actionRunCallback<ClearDoneActionCallback>())
+                        )
+                    }
+                }
             }
         }
     }

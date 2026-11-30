@@ -101,7 +101,7 @@ bulletsRouter.patch('/:id', async (req, res) => {
       const rows = await db
         .update(bullets)
         .set({ content, updatedAt: new Date() })
-        .where(and(eq(bullets.id, req.params.id), eq(bullets.userId, user.id)))
+        .where(and(eq(bullets.id, req.params.id), eq(bullets.userId, user.id), isNull(bullets.deletedAt)))
         .returning();
       if (rows.length === 0) return res.status(404).json({ error: 'Not found' });
       return res.json(rows[0]);
@@ -187,7 +187,8 @@ bulletsRouter.delete('/documents/:docId/completed', async (req, res) => {
 bulletsRouter.delete('/:id', async (req, res) => {
   const user = req.user as { id: string };
   try {
-    await softDeleteBullet(user.id, req.params.id);
+    const deleted = await softDeleteBullet(user.id, req.params.id);
+    if (!deleted) return res.status(404).json({ error: 'Not found' });
     return res.json({ ok: true });
   } catch (err) {
     const msg = err instanceof Error ? err.message.toLowerCase() : '';

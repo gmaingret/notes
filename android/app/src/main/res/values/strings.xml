@@ -1,4 +1,6 @@
 <resources>
     <string name="app_name">Notes</string>
     <string name="widget_description">Display your notes on the home screen</string>
+    <string name="shortcut_quick_add_short">Quick add</string>
+    <string name="shortcut_quick_add_long">Add a note to your Inbox</string>
 </resources>

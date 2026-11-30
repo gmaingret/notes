@@ -27,6 +27,7 @@ import com.gmaingret.notes.domain.usecase.RedoUseCase
 import com.gmaingret.notes.domain.usecase.RemoveBookmarkUseCase
 import com.gmaingret.notes.domain.usecase.UndoUseCase
 import io.mockk.coEvery
+import io.mockk.every
 import io.mockk.coVerify
 import io.mockk.mockk
 import io.mockk.slot
@@ -116,10 +117,21 @@ class BulletTreeViewModelTest {
         uploadAttachmentUseCase = mockk()
         deleteAttachmentUseCase = mockk()
         tokenStore = mockk(relaxed = true)
+        bulletCache = mockk(relaxed = true)
+        coEvery { bulletCache.read(any()) } returns null
+        realtimeClient = mockk(relaxed = true)
+        every { realtimeClient.changes } returns realtimeChanges
 
         coEvery { getUndoStatusUseCase() } returns Result.success(undoStatusNone)
         coEvery { getBookmarksUseCase() } returns Result.success(emptyList())
         coEvery { getAttachmentsUseCase(any()) } returns Result.success(emptyList())
+    }
+
+    private lateinit var bulletCache: com.gmaingret.notes.data.local.BulletCache
+    private lateinit var realtimeClient: com.gmaingret.notes.data.sync.RealtimeClient
+    private val realtimeChanges = kotlinx.coroutines.flow.MutableSharedFlow<Unit>()
+    private val onlineStatus = object : com.gmaingret.notes.data.sync.NetworkStatus {
+        override val isOnline = kotlinx.coroutines.flow.MutableStateFlow(true)
     }
 
     @After
@@ -146,7 +158,11 @@ class BulletTreeViewModelTest {
         getAttachmentsUseCase = getAttachmentsUseCase,
         uploadAttachmentUseCase = uploadAttachmentUseCase,
         deleteAttachmentUseCase = deleteAttachmentUseCase,
-        tokenStore = tokenStore
+        tokenStore = tokenStore,
+        bulletCache = bulletCache,
+        pendingWrites = com.gmaingret.notes.data.sync.PendingWrites(onlineStatus),
+        networkStatus = onlineStatus,
+        realtimeClient = realtimeClient
     )
 
     private fun loadedViewModel(bullets: List<Bullet> = listOf(bullet1, bullet2)): BulletTreeViewModel {

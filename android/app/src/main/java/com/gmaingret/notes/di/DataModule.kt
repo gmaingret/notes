@@ -34,6 +34,12 @@ abstract class DataModule {
 
     @Binds
     @Singleton
+    abstract fun bindNetworkStatus(
+        impl: com.gmaingret.notes.data.sync.AndroidNetworkStatus
+    ): com.gmaingret.notes.data.sync.NetworkStatus
+
+    @Binds
+    @Singleton
     abstract fun bindAuthRepository(impl: AuthRepositoryImpl): AuthRepository
 
     @Binds

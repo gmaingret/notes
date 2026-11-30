@@ -128,6 +128,7 @@ fun BulletTreeScreen(
     val hideCompleted by viewModel.hideCompleted.collectAsState()
     val pendingAttachmentBulletId by viewModel.pendingAttachmentBulletId.collectAsState()
     val vmScrollTarget by viewModel.scrollTarget.collectAsState()
+    val syncStatus by viewModel.syncStatus.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -206,6 +207,9 @@ fun BulletTreeScreen(
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
+
+            // Offline / pending-changes indicator (hidden when everything is saved)
+            SyncStatusBar(status = syncStatus)
 
             // Breadcrumb row — animated, only visible when zoomed into a bullet
             AnimatedVisibility(visible = breadcrumbPath.isNotEmpty()) {

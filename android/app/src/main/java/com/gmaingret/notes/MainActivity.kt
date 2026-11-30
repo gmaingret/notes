@@ -37,6 +37,19 @@ class MainActivity : ComponentActivity() {
 
     @Inject lateinit var tokenStore: com.gmaingret.notes.data.local.TokenStore
 
+    /** Realtime change stream: open while the app is visible, closed in the background. */
+    @Inject lateinit var realtimeClient: com.gmaingret.notes.data.sync.RealtimeClient
+
+    override fun onStart() {
+        super.onStart()
+        realtimeClient.start()
+    }
+
+    override fun onStop() {
+        realtimeClient.stop()
+        super.onStop()
+    }
+
     /**
      * Stores the document ID requested via a widget tap.
      * Set in onCreate/onNewIntent; consumed and cleared by MainScreen via
@@ -117,8 +130,9 @@ class MainActivity : ComponentActivity() {
                 val widget = NotesWidget()
                 when (val result = widget.fetchWidgetData(entryPoint, docId)) {
                     is WidgetUiState.Content -> {
-                        store.saveBullets(result.bullets)
-                        store.saveDisplayState(DisplayState.CONTENT)
+                        // saveBullets drops bullets whose widget delete is still pending
+                        val saved = store.saveBullets(result.bullets)
+                        store.saveDisplayState(if (saved.isEmpty()) DisplayState.EMPTY else DisplayState.CONTENT)
                         store.saveDocumentTitle(result.documentTitle)
                     }
                     is WidgetUiState.Empty -> {

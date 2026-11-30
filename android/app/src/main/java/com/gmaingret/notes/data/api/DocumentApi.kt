@@ -4,6 +4,7 @@ import com.gmaingret.notes.data.model.CreateDocumentRequest
 import com.gmaingret.notes.data.model.DocumentDto
 import com.gmaingret.notes.data.model.ImportDocumentRequest
 import com.gmaingret.notes.data.model.RenameDocumentRequest
+import com.gmaingret.notes.data.model.SuggestionDto
 import com.gmaingret.notes.data.model.ReorderDocumentRequest
 import retrofit2.Response
 import retrofit2.http.Body
@@ -21,6 +22,10 @@ import retrofit2.http.Path
  * Retrofit's Gson converter throws on empty body if the return type is plain Unit.
  */
 interface DocumentApi {
+
+    /** Items added to this document before, most frequent first (add-again chips). */
+    @GET("api/documents/{id}/suggestions")
+    suspend fun getSuggestions(@Path("id") id: String): List<SuggestionDto>
 
     @GET("api/documents")
     suspend fun getDocuments(): List<DocumentDto>

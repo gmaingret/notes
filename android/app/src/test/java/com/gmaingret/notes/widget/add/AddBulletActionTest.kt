@@ -51,6 +51,8 @@ class AddBulletActionTest {
     @Before
     fun setUp() {
         store = mockk(relaxed = true)
+        // The widget shows doc-1, so adds to it update the widget optimistically
+        coEvery { store.getFirstDocumentId() } returns "doc-1"
         createBulletUseCase = mockk()
         context = mockk(relaxed = true)
         mockkObject(NotesWidget.Companion)
@@ -259,5 +261,29 @@ class AddBulletActionTest {
 
         // pushToGlanceDirect called for optimistic insert, pushStateToGlance for API result
         coVerify(atLeast = 1) { NotesWidget.pushToGlanceDirect(context, any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `quick capture to another document creates the bullet without touching the widget`() = runTest {
+        coEvery { store.getFirstDocumentId() } returns "widget-doc"
+        coEvery { createBulletUseCase.invoke(any()) } returns Result.success(
+            com.gmaingret.notes.domain.model.Bullet(
+                id = "real-1", documentId = "inbox", parentId = null, content = "call mum",
+                position = 1.0, isComplete = false, isCollapsed = false, note = null
+            )
+        )
+
+        val result = performAddBullet(
+            docId = "inbox",
+            content = "call mum",
+            store = store,
+            context = context,
+            createBulletUseCase = createBulletUseCase
+        )
+
+        assertEquals(AddBulletResult.Success, result)
+        coVerify(exactly = 1) { createBulletUseCase.invoke(any()) }
+        coVerify(exactly = 0) { store.saveBullets(any()) }
+        coVerify(exactly = 0) { NotesWidget.pushToGlanceDirect(any(), any(), any(), any(), any()) }
     }
 }

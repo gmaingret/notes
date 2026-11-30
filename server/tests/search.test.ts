@@ -28,7 +28,8 @@ describe('searchBullets ILIKE escaping', () => {
     vi.clearAllMocks();
     // Set up db chain that resolves to empty array
     const limit = vi.fn().mockResolvedValue([]);
-    const where = vi.fn().mockReturnValue({ limit });
+    const orderBy = vi.fn().mockReturnValue({ limit });
+    const where = vi.fn().mockReturnValue({ orderBy });
     const innerJoin = vi.fn().mockReturnValue({ where });
     const from = vi.fn().mockReturnValue({ innerJoin });
     (db.select as any).mockReturnValue({ from });
@@ -58,12 +59,22 @@ describe('searchBullets ILIKE escaping', () => {
     expect(pattern).toBe('%\\%hello\\_world\\%%');
   });
 
-  it('leaves normal alphanumeric input unchanged', async () => {
-    await searchBullets('user-1', 'hello world');
-    const calls = (ilike as any).mock.calls;
-    expect(calls.length).toBeGreaterThan(0);
-    const pattern = calls[0][1];
-    expect(pattern).toBe('%hello world%');
+  it('requires every word, in any order (one pattern per word)', async () => {
+    await searchBullets('user-1', 'hello   world');
+    const patterns = (ilike as any).mock.calls.map((c: unknown[]) => c[1]);
+    expect(patterns).toEqual(['%hello%', '%world%']);
+  });
+
+  it('is accent- and case-insensitive on the query side', async () => {
+    await searchBullets('user-1', 'Crème BRÛLÉE');
+    const patterns = (ilike as any).mock.calls.map((c: unknown[]) => c[1]);
+    expect(patterns).toEqual(['%creme%', '%brulee%']);
+  });
+
+  it('returns empty array for a whitespace-only query', async () => {
+    const result = await searchBullets('user-1', '   ');
+    expect(result).toEqual([]);
+    expect(db.select).not.toHaveBeenCalled();
   });
 
   it('returns empty array for empty query', async () => {

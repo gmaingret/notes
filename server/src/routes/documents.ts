@@ -12,6 +12,7 @@ import {
   importDocument,
 } from '../services/documentService.js';
 import archiver from 'archiver';
+import { getSuggestions } from '../services/suggestionService.js';
 
 export const documentsRouter = Router();
 
@@ -160,6 +161,18 @@ documentsRouter.get('/:id/export', async (req, res) => {
   res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="${filename}.md"`);
   return res.send(markdown);
+});
+
+// Items previously added to this document, most frequent first ("add again" chips)
+documentsRouter.get('/:id/suggestions', async (req, res) => {
+  const user = req.user as { id: string };
+  const doc = await db.query.documents.findFirst({
+    where: and(eq(documents.id, req.params.id), eq(documents.userId, user.id)),
+  });
+  if (!doc) return res.status(404).json({ error: 'Not found' });
+
+  const limit = Math.min(Math.max(Number(req.query.limit) || 30, 1), 100);
+  return res.json(await getSuggestions(user.id, doc.id, limit));
 });
 
 // DOC-08: Import a markdown file as a new document

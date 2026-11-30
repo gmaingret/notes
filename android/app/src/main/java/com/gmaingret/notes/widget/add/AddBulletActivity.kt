@@ -17,6 +17,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.SuggestionChip
+import android.content.Intent
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.platform.LocalContext
+import com.gmaingret.notes.data.api.DocumentApi
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Button
@@ -69,27 +82,64 @@ class AddBulletActivity : ComponentActivity() {
     @Inject
     lateinit var createBulletUseCase: CreateBulletUseCase
 
+    @Inject
+    lateinit var documentApi: DocumentApi
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val docId = intent.getStringExtra("doc_id")
-        if (docId == null) {
-            finish()
-            return
-        }
+        // Widget "+" passes the document. Quick capture (share sheet, the "Quick add"
+        // launcher shortcut) passes none: the item goes to the Inbox.
+        val explicitDocId = intent.getStringExtra("doc_id")
+        val sharedText = if (intent.action == Intent.ACTION_SEND) {
+            intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.take(MAX_SHARED_CHARS)
+        } else null
 
         // Dismiss dialog when user taps outside (touches the dimmed background)
         setFinishOnTouchOutside(true)
 
         setContent {
             NotesTheme {
+                var docId by remember { mutableStateOf(explicitDocId) }
+                var targetLabel by remember { mutableStateOf<String?>(null) }
+                LaunchedEffect(Unit) {
+                    if (docId != null) return@LaunchedEffect
+                    val inbox = try {
+                        documentApi.getDocuments().firstOrNull { it.title == INBOX_TITLE }
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (inbox == null) {
+                        Toast.makeText(applicationContext, "Couldn't reach your Inbox", LENGTH_SHORT).show()
+                        finish()
+                    } else {
+                        docId = inbox.id
+                        targetLabel = "Add to $INBOX_TITLE"
+                    }
+                }
+
+                // "Add again" chips: past items of this list. Best effort — none offline.
+                var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
+                LaunchedEffect(docId) {
+                    val id = docId ?: return@LaunchedEffect
+                    suggestions = try {
+                        documentApi.getSuggestions(id).map { it.content }
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                }
                 AddBulletDialog(
+                    suggestions = suggestions,
+                    initialText = sharedText.orEmpty(),
+                    title = targetLabel,
+                    enabled = docId != null,
                     onConfirm = { text ->
+                        val targetDocId = docId ?: return@AddBulletDialog
                         lifecycleScope.launch {
                             val store = WidgetStateStore.getInstance(applicationContext)
 
                             val result = performAddBullet(
-                                docId = docId,
+                                docId = targetDocId,
                                 content = text,
                                 store = store,
                                 context = applicationContext,
@@ -122,6 +172,11 @@ class AddBulletActivity : ComponentActivity() {
             }
         }
     }
+
+    private companion object {
+        const val INBOX_TITLE = "Inbox"
+        const val MAX_SHARED_CHARS = 2_000
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -135,18 +190,66 @@ class AddBulletActivity : ComponentActivity() {
  * Pressing Enter/Done with non-blank text calls [onConfirm] with the trimmed text.
  * Cancel button calls [onDismiss].
  */
+/** Normalises for matching: lowercase, accents removed ("Crème" matches "creme"). */
+internal fun foldForMatch(s: String): String =
+    java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{M}+"), "")
+        .lowercase()
+
+/**
+ * Suggestions to show for what is typed: all of them (most frequent first) when
+ * empty, otherwise those containing the text, words starting with it first.
+ */
+internal fun filterSuggestions(all: List<String>, typed: String, max: Int = 8): List<String> {
+    val q = foldForMatch(typed.trim())
+    if (q.isEmpty()) return all.take(max)
+    val matches = all.filter { foldForMatch(it).contains(q) && foldForMatch(it) != q }
+    val (prefix, rest) = matches.partition { s -> foldForMatch(s).split(' ').any { it.startsWith(q) } }
+    return (prefix + rest).take(max)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AddBulletDialog(
     onConfirm: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    suggestions: List<String> = emptyList(),
+    initialText: String = "",
+    title: String? = null,
+    enabled: Boolean = true
 ) {
-    var text by remember { mutableStateOf("") }
+    var text by remember { mutableStateOf(initialText) }
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
+
+    // Voice input through the system speech recogniser (no microphone permission
+    // needed: the recogniser app records, we only receive the text).
+    val speechLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val spoken = result.data
+            ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            ?.firstOrNull()
+            ?.trim()
+        if (!spoken.isNullOrBlank()) {
+            text = if (text.isBlank()) spoken else "${text.trimEnd()} $spoken"
+        }
+    }
+    val speechIntent = remember {
+        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+    }
+    val context = LocalContext.current
+    val canSpeak = remember { speechIntent.resolveActivity(context.packageManager) != null }
 
     LaunchedEffect(Unit) {
         focusRequester.requestFocus()
         keyboardController?.show()
+    }
+
+    val submit = {
+        val trimmed = text.trim()
+        if (enabled && trimmed.isNotBlank()) onConfirm(trimmed)
     }
 
     Surface(
@@ -158,24 +261,47 @@ internal fun AddBulletDialog(
         tonalElevation = 2.dp
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
+            if (title != null) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
+                )
+            }
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
                 placeholder = { Text("New bullet") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(
-                    onDone = {
-                        val trimmed = text.trim()
-                        if (trimmed.isNotBlank()) {
-                            onConfirm(trimmed)
+                keyboardActions = KeyboardActions(onDone = { submit() }),
+                trailingIcon = if (canSpeak) {
+                    {
+                        IconButton(onClick = { speechLauncher.launch(speechIntent) }) {
+                            Icon(Icons.Filled.Mic, contentDescription = "Dictate")
                         }
                     }
-                ),
+                } else null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusRequester(focusRequester)
             )
+
+            val shown = filterSuggestions(suggestions, text)
+            if (shown.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    shown.forEach { suggestion ->
+                        // One tap adds it: the fastest path for recurring items.
+                        SuggestionChip(
+                            onClick = { if (enabled) onConfirm(suggestion) },
+                            label = { Text(suggestion) }
+                        )
+                    }
+                }
+            }
 
             Row(
                 modifier = Modifier
@@ -187,13 +313,8 @@ internal fun AddBulletDialog(
                     Text("Cancel")
                 }
                 Button(
-                    onClick = {
-                        val trimmed = text.trim()
-                        if (trimmed.isNotBlank()) {
-                            onConfirm(trimmed)
-                        }
-                    },
-                    enabled = text.isNotBlank()
+                    onClick = { submit() },
+                    enabled = enabled && text.isNotBlank()
                 ) {
                     Text("OK")
                 }
@@ -241,6 +362,19 @@ internal suspend fun performAddBullet(
     context: Context,
     createBulletUseCase: CreateBulletUseCase
 ): AddBulletResult {
+    // Quick capture can target a document the widget does not show (the Inbox):
+    // then there is no widget list to update, just create the bullet.
+    if (store.getFirstDocumentId() != docId) {
+        val result = createBulletUseCase(
+            CreateBulletRequest(documentId = docId, parentId = null, afterId = null, content = content)
+        )
+        return when {
+            result.isSuccess -> AddBulletResult.Success
+            isAuthError(result.exceptionOrNull()) -> AddBulletResult.AuthError
+            else -> AddBulletResult.Failure("Couldn't add bullet")
+        }
+    }
+
     val original = store.getBullets()
     val tempId = "temp-${System.nanoTime()}"
     val tempBullet = WidgetBullet(
@@ -279,8 +413,14 @@ internal suspend fun performAddBullet(
             content = stripMarkdownSyntax(bullet.content),
             isComplete = bullet.isComplete
         )
-        // Replace temp bullet with real server bullet at the top
-        store.saveBullets(listOf(realBullet) + original)
+        // Swap the temp bullet for the real one in the CURRENT list: anything that
+        // changed meanwhile (a sync, a tick, a delete) must not be overwritten by the
+        // snapshot taken before the request.
+        val current = store.getBullets()
+        store.saveBullets(
+            if (current.any { it.id == tempId }) current.map { if (it.id == tempId) realBullet else it }
+            else listOf(realBullet) + current.filter { it.id != realBullet.id }
+        )
         store.saveDisplayState(DisplayState.CONTENT)
         store.clearMutation()
         NotesWidget.pushStateToGlance(context)
@@ -288,13 +428,13 @@ internal suspend fun performAddBullet(
     } else {
         val ex = result.exceptionOrNull()
         if (isAuthError(ex)) {
-            store.saveBullets(original)
+            store.saveBullets(store.getBullets().filter { it.id != tempId })
             store.saveDisplayState(DisplayState.SESSION_EXPIRED)
             store.clearMutation()
             NotesWidget.pushStateToGlance(context)
             AddBulletResult.AuthError
         } else {
-            store.saveBullets(original)
+            store.saveBullets(store.getBullets().filter { it.id != tempId })
             store.saveDisplayState(
                 if (original.isEmpty()) DisplayState.EMPTY else DisplayState.CONTENT
             )

@@ -148,6 +148,119 @@ class WidgetStateStoreTest {
     }
 
     // ---------------------------------------------------------------------------
+    // Pending deletes — a server refresh must not bring back a widget-deleted bullet
+    // ---------------------------------------------------------------------------
+
+    private val milk = WidgetBullet("b1", "milk", false)
+    private val raisins = WidgetBullet("b2", "raisin secs", true)
+    private val bread = WidgetBullet("b3", "bread", false)
+
+    @Test
+    fun `addPendingDelete removes the bullet from the cache`() = runTest {
+        store.saveBullets(listOf(milk, raisins, bread))
+        val remaining = store.addPendingDelete("b2")
+        assertEquals(listOf("b1", "b3"), remaining.map { it.id })
+        assertEquals(listOf("b1", "b3"), store.getBullets().map { it.id })
+        assertEquals(setOf("b2"), store.getPendingDeleteIds())
+    }
+
+    @Test
+    fun `server refresh fetched before the DELETE does not resurrect the bullet`() = runTest {
+        store.saveBullets(listOf(milk, raisins, bread))
+        store.addPendingDelete("b2")
+
+        // Periodic sync returns the list as it was before the DELETE reached the server
+        val saved = store.saveBullets(listOf(milk, raisins, bread))
+
+        assertEquals(listOf("b1", "b3"), saved.map { it.id })
+        assertEquals(listOf("b1", "b3"), store.getBullets().map { it.id })
+    }
+
+    @Test
+    fun `after the delete is confirmed refreshes are stored unfiltered`() = runTest {
+        store.saveBullets(listOf(milk, raisins))
+        store.addPendingDelete("b2")
+        store.resolvePendingDelete("b2")
+
+        assertTrue(store.getPendingDeleteIds().isEmpty())
+        val saved = store.saveBullets(listOf(milk, bread))
+        assertEquals(listOf("b1", "b3"), saved.map { it.id })
+    }
+
+    @Test
+    fun `rollback restores only the failed bullet at its original position`() = runTest {
+        store.saveBullets(listOf(milk, raisins, bread))
+        store.addPendingDelete("b2")
+        store.addPendingDelete("b3") // a second delete in flight must stay deleted
+
+        val restored = store.resolvePendingDelete("b2", restore = raisins, restoreIndex = 1)
+
+        assertEquals(listOf("b1", "b2"), restored.map { it.id })
+        assertEquals(listOf("b1", "b2"), store.getBullets().map { it.id })
+        assertEquals(setOf("b3"), store.getPendingDeleteIds())
+    }
+
+    @Test
+    fun `rollback does not duplicate a bullet already back in the cache`() = runTest {
+        store.saveBullets(listOf(milk))
+        store.addPendingDelete("b2")
+        store.resolvePendingDelete("b2")
+        store.saveBullets(listOf(milk, raisins))
+
+        val result = store.resolvePendingDelete("b2", restore = raisins, restoreIndex = 0)
+        assertEquals(listOf("b1", "b2"), result.map { it.id })
+    }
+
+    @Test
+    fun `pending deletes expire after the TTL`() = runTest {
+        store.saveBullets(listOf(milk, raisins))
+        val longAgo = System.currentTimeMillis() - WidgetStateStore.PENDING_DELETE_TTL_MS - 1
+        store.addPendingDelete("b2", now = longAgo)
+
+        assertTrue(store.getPendingDeleteIds().isEmpty())
+        val saved = store.saveBullets(listOf(milk, raisins))
+        assertEquals(listOf("b1", "b2"), saved.map { it.id })
+    }
+
+    // ---------------------------------------------------------------------------
+    // Pending ticks and Undo
+    // ---------------------------------------------------------------------------
+
+    @Test
+    fun `a widget tick survives a refresh fetched before the PATCH`() = runTest {
+        store.saveBullets(listOf(milk, raisins))
+        store.setPendingComplete("b1", true)
+
+        // Server list still has milk unticked
+        val saved = store.saveBullets(listOf(milk, raisins))
+        assertEquals(true, saved.first { it.id == "b1" }.isComplete)
+
+        store.resolvePendingComplete("b1")
+        assertEquals(false, store.saveBullets(listOf(milk)).single().isComplete)
+    }
+
+    @Test
+    fun `a refused tick rolls back to the previous state`() = runTest {
+        store.saveBullets(listOf(milk))
+        store.setPendingComplete("b1", true)
+        val after = store.resolvePendingComplete("b1", rollbackTo = false)
+        assertEquals(false, after.single().isComplete)
+    }
+
+    @Test
+    fun `last deleted is stored and only cleared for the same bullet`() = runTest {
+        val undo = WidgetUndo("b2", "raisin secs", true, 1)
+        store.saveLastDeleted(undo)
+        assertEquals(undo, store.getLastDeleted())
+
+        store.clearLastDeleted("other")
+        assertEquals(undo, store.getLastDeleted())
+
+        store.clearLastDeleted("b2")
+        assertNull(store.getLastDeleted())
+    }
+
+    // ---------------------------------------------------------------------------
     // New tests — clearAll
     // ---------------------------------------------------------------------------
 

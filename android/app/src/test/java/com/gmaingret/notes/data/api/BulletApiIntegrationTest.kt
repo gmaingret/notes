@@ -18,8 +18,10 @@ import java.util.concurrent.TimeUnit
  * from the Android client, including the serializeNulls format (null fields
  * alongside the intended update field).
  *
- * These tests hit the real server at http://192.168.1.50:8000.
- * They are skipped if the server is unreachable (CI environments).
+ * They register an account and create data, so they must NEVER run against
+ * production. They only run when NOTES_TEST_BASE_URL is set, e.g. to the isolated
+ * test stack: NOTES_TEST_BASE_URL=http://192.168.1.50:8001 (see CLAUDE.md > Testing).
+ * (Pointing them at :8000 created 167 integration-test accounts in production.)
  *
  * This test class was created to verify the fix for the "text not saving" bug,
  * where Gson's serializeNulls() caused the server's Zod schema to reject
@@ -27,7 +29,7 @@ import java.util.concurrent.TimeUnit
  */
 class BulletApiIntegrationTest {
 
-    private val baseUrl = "http://192.168.1.50:8000"
+    private val baseUrl: String = System.getenv("NOTES_TEST_BASE_URL").orEmpty()
     private val jsonType = "application/json".toMediaType()
     private val gson = GsonBuilder().serializeNulls().create()
 
@@ -41,6 +43,7 @@ class BulletApiIntegrationTest {
 
     @Before
     fun setUp() {
+        assumeTrue("NOTES_TEST_BASE_URL not set — skipping integration test", baseUrl.isNotEmpty())
         // Skip if server is unreachable
         val reachable = try {
             val req = Request.Builder().url("$baseUrl/api/auth/login").build()

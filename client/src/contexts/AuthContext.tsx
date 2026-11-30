@@ -16,6 +16,11 @@ type AuthContextValue = {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+/** Set once this browser has had a valid session; allows opening the app offline. */
+const OFFLINE_OK_KEY = 'notes-offline-ok';
+/** Placeholder used while offline. The server rejects it, which triggers a normal refresh. */
+export const OFFLINE_TOKEN = 'offline';
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
@@ -23,6 +28,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const applyToken = useCallback((token: string, userData: User) => {
     setAccessToken(token);
+    try { localStorage.setItem(OFFLINE_OK_KEY, '1'); } catch { /* storage unavailable */ }
     setUser(userData);
     apiClient.setToken(token);
   }, []);
@@ -41,9 +47,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (data?.accessToken) {
           setAccessToken(data.accessToken);
           apiClient.setToken(data.accessToken);
+          try { localStorage.setItem(OFFLINE_OK_KEY, '1'); } catch { /* storage unavailable */ }
         }
       })
-      .catch(() => {/* silently fail — user goes to /login */})
+      .catch(() => {
+        // Network error (not a 401): if this browser was signed in before, open the
+        // app in offline mode — the service worker serves the last-seen data. The
+        // placeholder token is rejected once back online, and the 401 interceptor
+        // then refreshes the session normally.
+        let wasSignedIn = false;
+        try { wasSignedIn = localStorage.getItem(OFFLINE_OK_KEY) === '1'; } catch { /* storage unavailable */ }
+        if (wasSignedIn) {
+          setAccessToken(OFFLINE_TOKEN);
+          apiClient.setToken(OFFLINE_TOKEN);
+        }
+      })
       .finally(() => setIsLoading(false));
   }, []);
 
@@ -63,12 +81,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // Refresh handler for 401 interceptor: calls POST /api/auth/refresh and returns new token or null
   const refreshAccessToken = useCallback(async (): Promise<string | null> => {
-    try {
       const res = await fetch('/api/auth/refresh', {
         method: 'POST',
         credentials: 'include',
       });
-      if (!res.ok) return null;
+      // Only a refused refresh token ends the session (null → logout). A 5xx or a
+      // network error (e.g. the server restarting during a deploy) throws instead:
+      // the request fails but the user stays signed in and the next call retries.
+      if (res.status === 401 || res.status === 403) return null;
+      if (!res.ok) throw new Error(`Session refresh failed (HTTP ${res.status})`);
       const data = await res.json();
       if (data?.accessToken) {
         // Update React state — handleUnauthorized in client.ts will call setToken()
@@ -76,9 +97,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return data.accessToken;
       }
       return null;
-    } catch {
-      return null;
-    }
   }, []);
 
   // Logout handler for 401 interceptor: shows toast and clears auth state
@@ -115,6 +133,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     await apiClient.post('/api/auth/logout').catch(() => {});
+    // Offline copies belong to this account only.
+    try { localStorage.removeItem(OFFLINE_OK_KEY); } catch { /* storage unavailable */ }
+    navigator.serviceWorker?.controller?.postMessage('clear-api-cache');
     clearAuth();
   }, [clearAuth]);
 

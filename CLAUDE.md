@@ -22,8 +22,23 @@
 - The actual `.env` file with real credentials will be provided separately and must never be committed to the repository.
 
 ## Testing
-- Once authentication is implemented, Claude must create its own test account on the running server using email/password registration.
-- Claude uses this account to perform end-to-end testing of features.
+- **Never create test accounts or test data on production** (`notes.gregorymaingret.fr`, port 8000). It used to happen: 186 test accounts had to be cleaned up.
+- Automated suites (run them in containers on the server, nothing to install):
+  ```bash
+  # server: type-check + vitest
+  docker run --rm -v /root/notes/server:/app -v notes-server-npm:/root/.npm -w /app node:22-alpine sh -c 'npm ci && npx tsc --noEmit && npx vitest run'
+  # web client: type-check + lint + vitest
+  docker run --rm -v /root/notes/client:/app -v notes-client-npm:/root/.npm -w /app node:22-alpine sh -c 'npm ci && npx tsc -b --noEmit && npx eslint src && npx vitest run'
+  # android needs android/local.properties with GOOGLE_WEB_CLIENT_ID (= GOOGLE_CLIENT_ID from .env)
+  # android: unit tests + debug APK (SDK, Gradle and Robolectric jars are cached under /root/android-build)
+  docker run --rm -v /root/notes:/src -v /root/android-build/sdk:/sdk -v /root/android-build/gradle:/gradle -v /root/android-build/m2:/root/.m2 -v /root/notes/scripts/android-build.sh:/build.sh:ro eclipse-temurin:21-jdk bash /build.sh
+  ```
+- Manual end-to-end checks: use the isolated stack on port 8001 (own database and attachments), and create test accounts there only:
+  ```bash
+  docker compose -p notes-test -f docker-compose.yml -f docker-compose.test.yml up -d --build
+  docker compose -p notes-test -f docker-compose.yml -f docker-compose.test.yml down -v   # when done
+  ```
+- Database changes: try migrations on a copy of the latest backup in a throwaway `postgres:17-alpine` container before deploying.
 - Google SSO cannot be tested by Claude — only email/password auth is used for automated testing.
 
 ## Git Workflow
@@ -35,17 +50,20 @@
 ## Deployment Workflow
 
 **STRICT ORDER — never push to git before the user confirms it works on the server.**
+**Production only ever runs committed code**: no more `scp` of loose files into a deployed tree.
 
-1. **Deploy to server first via scp** — copy changed files directly to `/root/notes` on `192.168.1.50`, then rebuild Docker:
+1. **Commit on the phase branch** in `/root/notes` (or commit elsewhere and `git fetch && git checkout <branch>` there).
+2. **Deploy that commit** with the script — it refuses uncommitted changes, backs up the database to `/root/backups`, keeps the running image as `notes-app:previous`, and rolls back automatically if the health check fails:
    ```bash
-   scp -r <local-file-or-dir> root@192.168.1.50:/root/notes/<path>
-   ssh root@192.168.1.50 "cd /root/notes && docker compose up -d --build"
+   ssh root@192.168.1.50 "cd /root/notes && scripts/deploy.sh"
+   ssh root@192.168.1.50 "cd /root/notes && scripts/deploy.sh --rollback"   # put the previous image back
    ```
-2. **Wait for user confirmation** — do not proceed until the user says it works at `https://notes.gregorymaingret.fr`.
-3. **Only after confirmation**: commit, push to the phase branch, create PR, wait for CI, merge to `main`.
-4. After merge, sync the server from `main` (no rebuild needed — Docker image already has the code from step 1):
+   Migrations are not rolled back by `--rollback`: restore the backup the script printed if needed.
+3. **Wait for user confirmation** — do not proceed until the user says it works at `https://notes.gregorymaingret.fr`.
+4. **Only after confirmation**: push the phase branch, create PR, wait for CI, merge to `main`.
+5. After merge, put the server back on `main` and deploy it (same code, so it is quick):
    ```bash
-   ssh root@192.168.1.50 "cd /root/notes && git checkout main && git pull origin main"
+   ssh root@192.168.1.50 "cd /root/notes && git checkout main && git pull origin main && scripts/deploy.sh"
    ```
 
 <!-- GSD:profile-start -->

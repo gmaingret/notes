@@ -38,6 +38,7 @@ class NotesWidget : GlanceAppWidget() {
         val DOC_TITLE_KEY = stringPreferencesKey("doc_title")
         val DISPLAY_STATE_KEY = stringPreferencesKey("display_state")
         val BULLETS_JSON_KEY = stringPreferencesKey("bullets_json")
+        val UNDO_JSON_KEY = stringPreferencesKey("undo_json")
 
         // Responsive breakpoints
         private val SMALL = DpSize(200.dp, 100.dp)
@@ -85,8 +86,10 @@ class NotesWidget : GlanceAppWidget() {
                 // One-shot WorkManager sync will retry later
             }
 
-            // Persist to durable cache (for WorkManager / post-reboot)
-            store.saveBullets(bullets)
+            // Persist to durable cache (for WorkManager / post-reboot).
+            // saveBullets drops bullets whose widget delete is still pending.
+            bullets = store.saveBullets(bullets)
+            if (displayState == DisplayState.CONTENT && bullets.isEmpty()) displayState = DisplayState.EMPTY
             store.saveDisplayState(displayState)
             if (docTitle.isNotEmpty()) store.saveDocumentTitle(docTitle)
 
@@ -111,8 +114,9 @@ class NotesWidget : GlanceAppWidget() {
             val bullets = store.getBullets()
             val docId = store.getFirstDocumentId()
             val docTitle = store.getDocumentTitle()
+            val undo = store.getLastDeleted()
             WidgetDebugLog.log(context, "WidgetGlance", "pushStateToGlance: state=$displayState bullets=${bullets.size} ids=${bullets.map { it.id }}")
-            pushToGlanceDirect(context, displayState, bullets, docId, docTitle)
+            pushToGlanceDirect(context, displayState, bullets, docId, docTitle, undo = undo, setUndo = true)
         }
 
         /**
@@ -125,7 +129,9 @@ class NotesWidget : GlanceAppWidget() {
             displayState: DisplayState,
             bullets: List<WidgetBullet>,
             docId: String? = null,
-            docTitle: String? = null
+            docTitle: String? = null,
+            undo: WidgetUndo? = null,
+            setUndo: Boolean = false
         ) {
             WidgetDebugLog.log(context, "WidgetGlance", "pushToGlanceDirect: state=$displayState bullets=${bullets.size} ids=${bullets.map { it.id }}")
             val manager = GlanceAppWidgetManager(context)
@@ -137,6 +143,9 @@ class NotesWidget : GlanceAppWidget() {
                     prefs[BULLETS_JSON_KEY] = gson.toJson(bullets)
                     if (docId != null) prefs[DOC_ID_KEY] = docId
                     if (docTitle != null) prefs[DOC_TITLE_KEY] = docTitle
+                    if (setUndo) {
+                        if (undo != null) prefs[UNDO_JSON_KEY] = gson.toJson(undo) else prefs.remove(UNDO_JSON_KEY)
+                    }
                 }
                 widget.update(context, id)
             }
@@ -167,9 +176,13 @@ class NotesWidget : GlanceAppWidget() {
                 try { gson.fromJson<List<WidgetBullet>>(it, bulletListType) } catch (_: Exception) { null }
             } ?: emptyList()
 
+            val undo: WidgetUndo? = prefs[UNDO_JSON_KEY]?.let {
+                try { gson.fromJson(it, WidgetUndo::class.java) } catch (_: Exception) { null }
+            }
+
             val uiState = when (displayState) {
-                DisplayState.CONTENT -> WidgetUiState.Content(docId ?: "", docTitle, bullets)
-                DisplayState.EMPTY -> WidgetUiState.Empty(docId ?: "", docTitle)
+                DisplayState.CONTENT -> WidgetUiState.Content(docId ?: "", docTitle, bullets, undo)
+                DisplayState.EMPTY -> WidgetUiState.Empty(docId ?: "", docTitle, undo)
                 DisplayState.SESSION_EXPIRED -> WidgetUiState.SessionExpired
                 DisplayState.DOCUMENT_NOT_FOUND -> WidgetUiState.DocumentNotFound
                 DisplayState.ERROR -> WidgetUiState.Error("Sync failed")

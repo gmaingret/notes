@@ -1,0 +1,11 @@
+# Throwaway stack for manual end-to-end tests, isolated from production data:
+#
+#   docker compose -p notes-test -f docker-compose.yml -f docker-compose.test.yml up -d --build
+#   docker compose -p notes-test -f docker-compose.yml -f docker-compose.test.yml down -v
+#
+# The project name (-p notes-test) gives it its own database and attachment
+# volumes; it listens on port 8001 instead of 8000.
+services:
+  app:
+    ports: !override
+      - "8001:3000"

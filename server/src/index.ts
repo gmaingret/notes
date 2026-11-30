@@ -10,6 +10,8 @@ import { bookmarksRouter } from './routes/bookmarks.js';
 import { tagsRouter } from './routes/tags.js';
 import { searchRouter } from './routes/search.js';
 import { attachmentsRouter } from './routes/attachments.js';
+import { eventsRouter } from './routes/events.js';
+import { publishOnMutation } from './services/realtime.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import express from 'express';
@@ -20,6 +22,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 await migrate(db, { migrationsFolder: path.join(__dirname, '../../db/migrations') });
 
 const app = createApp();
+// Notify the user's other devices after every successful change (see realtime.ts)
+app.use('/api', publishOnMutation);
+app.use('/api/events', eventsRouter);
 app.use('/api/auth', authRouter);
 app.use('/api/documents', documentsRouter);
 app.use('/api/bullets', bulletsRouter);

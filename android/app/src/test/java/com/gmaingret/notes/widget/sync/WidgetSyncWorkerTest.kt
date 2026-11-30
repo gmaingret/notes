@@ -43,6 +43,8 @@ class WidgetSyncWorkerTest {
         bulletRepository = mockk()
         documentRepository = mockk()
         widgetStateStore = mockk(relaxed = true)
+        // saveBullets returns what it stored; with no pending deletes that is its input
+        coEvery { widgetStateStore.saveBullets(any()) } answers { firstArg() }
 
         worker = WidgetSyncWorker(
             context = context,

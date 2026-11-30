@@ -52,7 +52,8 @@ async function updateWithUndo(
   await dbInstance.transaction(async (tx) => {
     const rows = await tx
       .update(bullets)
-      .set(set as Parameters<ReturnType<typeof tx.update>['set']>[0])
+      // Every mutation bumps updatedAt so clients can tell which copy is newer.
+      .set({ ...set, updatedAt: new Date() } as Parameters<ReturnType<typeof tx.update>['set']>[0])
       .where(eq(bullets.id, bulletId))
       .returning();
     updated = rows[0] as Bullet;
@@ -84,20 +85,63 @@ export async function computeBulletInsertPosition(
     )
     .orderBy(asc(bullets.position));
 
-  if (siblings.length === 0) return 1.0;
+  const first = pickInsertPosition(siblings, afterId);
+  if (first.ok) return first.position;
+
+  // FLOAT8 midpoints run out of precision after ~50 inserts into the same gap
+  // (and repeated "insert at top" halves toward 0). Renumber the siblings
+  // 1..n, keeping their order, then compute again.
+  await renumberSiblings(dbInstance, siblings);
+  return pickInsertPosition(
+    siblings.map((s, i) => ({ id: s.id, position: i + 1 })),
+    afterId
+  ).position;
+}
+
+/** Smallest gap between two sibling positions we still split in half. */
+export const MIN_POSITION_GAP = 1e-9;
+
+/**
+ * Pure position choice among ordered siblings. `ok` is false when the result
+ * would collide with a neighbour (precision exhausted) and a renumber is needed.
+ */
+export function pickInsertPosition(
+  siblings: { id: string; position: number }[],
+  afterId: string | null
+): { position: number; ok: boolean } {
+  if (siblings.length === 0) return { position: 1.0, ok: true };
 
   if (afterId === null) {
-    return siblings[0].position / 2;
+    const position = siblings[0].position / 2;
+    return { position, ok: position > MIN_POSITION_GAP };
   }
 
   const afterIdx = siblings.findIndex(s => s.id === afterId);
   if (afterIdx === -1) {
-    return siblings[siblings.length - 1].position + 1.0;
+    return { position: siblings[siblings.length - 1].position + 1.0, ok: true };
   }
 
   const prev = siblings[afterIdx].position;
   const next = siblings[afterIdx + 1]?.position;
-  return next !== undefined ? (prev + next) / 2 : prev + 1.0;
+  if (next === undefined) return { position: prev + 1.0, ok: true };
+
+  const position = (prev + next) / 2;
+  return { position, ok: next - prev > MIN_POSITION_GAP && position > prev && position < next };
+}
+
+/** Rewrite sibling positions to 1..n in their current order, in one transaction. */
+async function renumberSiblings(
+  dbInstance: DB,
+  siblings: { id: string; position: number }[]
+): Promise<void> {
+  await dbInstance.transaction(async (tx) => {
+    for (let i = 0; i < siblings.length; i++) {
+      await tx
+        .update(bullets)
+        .set({ position: i + 1 } as Parameters<ReturnType<typeof tx.update>['set']>[0])
+        .where(eq(bullets.id, siblings[i].id));
+    }
+  });
 }
 
 /**
@@ -358,14 +402,19 @@ export async function moveBullet(
 
 /**
  * Soft-delete a bullet by setting deletedAt = now().
+ *
+ * Idempotent: deleting an already-deleted bullet returns it unchanged (no new
+ * undo event), so a retried or duplicated DELETE from a client is harmless.
+ * Returns null only when the bullet does not exist for this user (→ 404).
  */
 export async function softDeleteBullet(
   userId: string,
   bulletId: string,
   dbInstance: DB = defaultDb
 ): Promise<Bullet | null> {
-  const bullet = await loadBullet(dbInstance, bulletId, userId, { requireActive: true });
+  const bullet = await loadBullet(dbInstance, bulletId, userId);
   if (!bullet) return null;
+  if (bullet.deletedAt) return bullet;
 
   return updateWithUndo(
     dbInstance, userId, bulletId,
@@ -385,7 +434,7 @@ export async function markComplete(
   isComplete: boolean,
   dbInstance: DB = defaultDb
 ): Promise<Bullet | null> {
-  const bullet = await loadBullet(dbInstance, bulletId, userId);
+  const bullet = await loadBullet(dbInstance, bulletId, userId, { requireActive: true });
   if (!bullet) return null;
 
   // Get all descendant IDs to cascade the completion state
@@ -417,7 +466,7 @@ export async function markComplete(
     // Update the target bullet
     const rows = await tx
       .update(bullets)
-      .set({ isComplete } as Parameters<ReturnType<typeof tx.update>['set']>[0])
+      .set({ isComplete, updatedAt: new Date() } as Parameters<ReturnType<typeof tx.update>['set']>[0])
       .where(eq(bullets.id, bulletId))
       .returning();
     updated = rows[0] as Bullet;
@@ -426,7 +475,7 @@ export async function markComplete(
     for (const desc of descendantSnapshots) {
       await tx
         .update(bullets)
-        .set({ isComplete } as Parameters<ReturnType<typeof tx.update>['set']>[0])
+        .set({ isComplete, updatedAt: new Date() } as Parameters<ReturnType<typeof tx.update>['set']>[0])
         .where(eq(bullets.id, desc.id));
     }
 
@@ -449,7 +498,7 @@ export async function setCollapsed(
   isCollapsed: boolean,
   dbInstance: DB = defaultDb
 ): Promise<Bullet | null> {
-  const bullet = await loadBullet(dbInstance, bulletId, userId);
+  const bullet = await loadBullet(dbInstance, bulletId, userId, { requireActive: true });
   if (!bullet) return null;
 
   return updateWithUndo(
@@ -470,7 +519,7 @@ export async function patchBullet(
   fields: { note?: string | null },
   dbInstance: DB = defaultDb
 ): Promise<Bullet | null> {
-  const bullet = await loadBullet(dbInstance, bulletId, userId);
+  const bullet = await loadBullet(dbInstance, bulletId, userId, { requireActive: true });
   if (!bullet) return null;
 
   const note = fields.note !== undefined ? (fields.note ?? null) : undefined;

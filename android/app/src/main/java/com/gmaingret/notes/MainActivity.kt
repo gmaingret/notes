@@ -37,6 +37,19 @@ class MainActivity : ComponentActivity() {
 
     @Inject lateinit var tokenStore: com.gmaingret.notes.data.local.TokenStore
 
+    /** Realtime change stream: open while the app is visible, closed in the background. */
+    @Inject lateinit var realtimeClient: com.gmaingret.notes.data.sync.RealtimeClient
+
+    override fun onStart() {
+        super.onStart()
+        realtimeClient.start()
+    }
+
+    override fun onStop() {
+        realtimeClient.stop()
+        super.onStop()
+    }
+
     /**
      * Stores the document ID requested via a widget tap.
      * Set in onCreate/onNewIntent; consumed and cleared by MainScreen via

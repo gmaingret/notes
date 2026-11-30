@@ -8,7 +8,15 @@ import android.os.Environment
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.gmaingret.notes.data.local.BulletCache
 import com.gmaingret.notes.data.local.TokenStore
+import com.gmaingret.notes.data.sync.NetworkStatus
+import com.gmaingret.notes.data.sync.PendingWrites
+import com.gmaingret.notes.data.sync.RealtimeClient
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import com.gmaingret.notes.data.model.CreateBulletRequest
 import com.gmaingret.notes.data.model.MoveBulletRequest
 import com.gmaingret.notes.data.model.PatchBulletRequest
@@ -82,12 +90,23 @@ class BulletTreeViewModel @Inject constructor(
     private val getAttachmentsUseCase: GetAttachmentsUseCase,
     private val uploadAttachmentUseCase: UploadAttachmentUseCase,
     private val deleteAttachmentUseCase: DeleteAttachmentUseCase,
-    private val tokenStore: TokenStore
+    private val tokenStore: TokenStore,
+    private val bulletCache: BulletCache,
+    private val pendingWrites: PendingWrites,
+    networkStatus: NetworkStatus,
+    private val realtimeClient: RealtimeClient
 ) : AndroidViewModel(application) {
 
     // -----------------------------------------------------------------------
     // State flows
     // -----------------------------------------------------------------------
+
+    /** Online/offline and how many changes are still waiting for the server. */
+    val syncStatus: StateFlow<SyncStatus> =
+        combine(networkStatus.isOnline, pendingWrites.count) { online, pending ->
+            SyncStatus(isOnline = online, pendingWrites = pending)
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, SyncStatus(isOnline = true, pendingWrites = 0))
+    private val isOnline: StateFlow<Boolean> = networkStatus.isOnline
 
     private val _uiState = MutableStateFlow<BulletTreeUiState>(BulletTreeUiState.Loading)
     val uiState: StateFlow<BulletTreeUiState> = _uiState.asStateFlow()
@@ -239,6 +258,20 @@ class BulletTreeViewModel @Inject constructor(
                 }
         }
 
+        // Realtime: another device changed something → reload, unless this screen has
+        // local work in flight (queued writes, unsaved typing, a drag) that a reload
+        // would visually undo. The next change event or resume will catch up.
+        viewModelScope.launch {
+            realtimeClient.changes
+                .debounce(300)
+                .collect {
+                    val busy = pendingWrites.count.value > 0 ||
+                        contentOverridesMap.isNotEmpty() ||
+                        _isDragInProgress.value
+                    if (!busy) reloadFromServer()
+                }
+        }
+
         // Debounced note PATCH: fire 500ms after the last keystroke per bullet
         viewModelScope.launch {
             noteEditFlow
@@ -267,6 +300,10 @@ class BulletTreeViewModel @Inject constructor(
         realIdToTempId.clear()
         _uiState.value = BulletTreeUiState.Loading
         loadJob = viewModelScope.launch {
+            // Show the offline copy at once; the server response replaces it.
+            val cached = bulletCache.read(documentId)
+            if (cached != null && currentDocumentId == documentId) updateState(cached)
+
             getBulletsUseCase(documentId).fold(
                 onSuccess = { bullets ->
                     updateState(bullets)
@@ -284,9 +321,14 @@ class BulletTreeViewModel @Inject constructor(
                     }
                 },
                 onFailure = { e ->
-                    _uiState.value = BulletTreeUiState.Error(
-                        e.message ?: "Failed to load bullets"
-                    )
+                    if (cached != null) {
+                        // Keep showing the offline copy rather than an error screen.
+                        _snackbarMessage.emit("Offline — showing your last saved copy")
+                    } else {
+                        _uiState.value = BulletTreeUiState.Error(
+                            e.message ?: "Failed to load bullets"
+                        )
+                    }
                 }
             )
         }
@@ -346,6 +388,19 @@ class BulletTreeViewModel @Inject constructor(
             focusCursorEnd = focusCursorEnd,
             scrollToFocused = scrollToFocused
         )
+        scheduleCacheWrite(bullets)
+    }
+
+    private var cacheWriteJob: Job? = null
+
+    /** Saves the document's current bullets for offline use, at most every 500 ms. */
+    private fun scheduleCacheWrite(bullets: List<Bullet>) {
+        val docId = currentDocumentId ?: return
+        cacheWriteJob?.cancel()
+        cacheWriteJob = viewModelScope.launch {
+            delay(500)
+            bulletCache.write(docId, bullets)
+        }
     }
 
     /**
@@ -915,6 +970,11 @@ class BulletTreeViewModel @Inject constructor(
      */
     fun refresh() {
         val docId = currentDocumentId ?: return
+        if (!isOnline.value) {
+            // Pending edits would just wait for the network; don't spin forever.
+            viewModelScope.launch { _snackbarMessage.emit("Offline — your changes will sync when you're back online") }
+            return
+        }
         _isRefreshing.value = true
         viewModelScope.launch {
             try {

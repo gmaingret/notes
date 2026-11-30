@@ -40,6 +40,14 @@ object NetworkModule {
         authInterceptor: AuthInterceptor,
         tokenAuthenticator: TokenAuthenticator
     ): OkHttpClient = OkHttpClient.Builder()
+        // Lets this app recognise (and ignore) realtime events caused by its own writes.
+        .addInterceptor { chain ->
+            chain.proceed(
+                chain.request().newBuilder()
+                    .header("X-Client-Id", com.gmaingret.notes.data.sync.ClientId.value)
+                    .build()
+            )
+        }
         .addInterceptor(authInterceptor)
         .authenticator(tokenAuthenticator)
         .connectTimeout(15, TimeUnit.SECONDS)

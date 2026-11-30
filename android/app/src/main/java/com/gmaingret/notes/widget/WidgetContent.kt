@@ -205,7 +205,7 @@ fun BulletRow(bullet: WidgetBullet, context: Context, documentId: String) {
     val textDecoration = if (bullet.isComplete) TextDecoration.LineThrough else TextDecoration.None
 
     // Three separate targets (no row-level clickable, which would swallow them):
-    //   â / â  tick or untick      text  open the document      Ã  delete (with Undo)
+    //   ring/check: tick or untick    text: open the document    x: delete (with Undo)
     Row(
         modifier = GlanceModifier
             .fillMaxWidth()
@@ -226,7 +226,7 @@ fun BulletRow(bullet: WidgetBullet, context: Context, documentId: String) {
             contentAlignment = Alignment.Center
         ) {
             if (bullet.isComplete) {
-                Text(text = "â", style = TextStyle(fontSize = 18.sp, color = mutedColor))
+                Text(text = "\u2713", style = TextStyle(fontSize = 18.sp, color = mutedColor))
             } else {
                 // Hollow ring reads as "tap to tick"
                 Box(
@@ -272,7 +272,7 @@ fun BulletRow(bullet: WidgetBullet, context: Context, documentId: String) {
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = "Ã",
+                text = "\u00D7",
                 style = TextStyle(
                     fontSize = 22.sp,
                     color = textColor

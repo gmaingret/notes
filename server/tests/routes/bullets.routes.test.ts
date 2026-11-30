@@ -319,3 +319,12 @@ describe('GET /api/undo/status', () => {
     expect(res.body).toHaveProperty('canRedo');
   });
 });
+
+describe('DELETE /api/bullets/:id — missing bullet', () => {
+  it('returns 404 when the bullet does not exist for this user', async () => {
+    vi.mocked(bulletService.softDeleteBullet).mockResolvedValue(null);
+    const app = buildApp();
+    const res = await request(app).delete(`/api/bullets/${BULLET_ID}`);
+    expect(res.status).toBe(404);
+  });
+});

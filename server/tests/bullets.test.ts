@@ -676,3 +676,74 @@ describe('bulletService.setCollapsed', () => {
     expect(setCall).toMatchObject({ isCollapsed: false });
   });
 });
+
+// ─── Hardening: idempotent delete, positions ─────────────────────────────────
+
+describe('bulletService.softDeleteBullet idempotency', () => {
+  it('returns an already-deleted bullet unchanged without a new update or undo event', async () => {
+    const db = makeDb();
+    const alreadyDeleted = makeBulletRow({ id: BULLET_A, deletedAt: new Date('2026-01-01') });
+    (db.query as Record<string, unknown>).bullets = {
+      findFirst: vi.fn().mockResolvedValue(alreadyDeleted),
+    };
+
+    const result = await softDeleteBullet(USER_ID, BULLET_A, db as never);
+
+    expect(result).toBe(alreadyDeleted);
+    expect(db.update).not.toHaveBeenCalled();
+    expect(db.insert).not.toHaveBeenCalled();
+  });
+
+  it('returns null when the bullet does not exist for this user', async () => {
+    const db = makeDb();
+    (db.query as Record<string, unknown>).bullets = { findFirst: vi.fn().mockResolvedValue(undefined) };
+    expect(await softDeleteBullet(USER_ID, 'missing', db as never)).toBeNull();
+  });
+});
+
+describe('pickInsertPosition', () => {
+  const sib = (id: string, position: number) => ({ id, position });
+
+  it('inserts between two neighbours at the midpoint', async () => {
+    const { pickInsertPosition } = await import('../src/services/bulletService.js');
+    expect(pickInsertPosition([sib('a', 1), sib('b', 2)], 'a')).toEqual({ position: 1.5, ok: true });
+  });
+
+  it('asks for a renumber when the gap is exhausted', async () => {
+    const { pickInsertPosition } = await import('../src/services/bulletService.js');
+    const a = 1;
+    const b = 1 + Number.EPSILON; // adjacent doubles: no room for a midpoint
+    expect(pickInsertPosition([sib('a', a), sib('b', b)], 'a').ok).toBe(false);
+  });
+
+  it('asks for a renumber after many inserts at the top', async () => {
+    const { pickInsertPosition } = await import('../src/services/bulletService.js');
+    expect(pickInsertPosition([sib('a', 1e-10)], null).ok).toBe(false);
+    expect(pickInsertPosition([sib('a', 1)], null)).toEqual({ position: 0.5, ok: true });
+  });
+
+  it('appends after the last sibling or an unknown afterId', async () => {
+    const { pickInsertPosition } = await import('../src/services/bulletService.js');
+    expect(pickInsertPosition([sib('a', 1), sib('b', 2)], 'b')).toEqual({ position: 3, ok: true });
+    expect(pickInsertPosition([sib('a', 1)], 'zzz')).toEqual({ position: 2, ok: true });
+    expect(pickInsertPosition([], null)).toEqual({ position: 1, ok: true });
+  });
+
+  it('a midpoint insert sequence stays ordered through a renumber', async () => {
+    const { pickInsertPosition } = await import('../src/services/bulletService.js');
+    // Simulate 200 inserts right after "a": without renumbering this collapses.
+    let siblings = [sib('a', 1), sib('z', 2)];
+    for (let i = 0; i < 200; i++) {
+      let pick = pickInsertPosition(siblings, 'a');
+      if (!pick.ok) {
+        siblings = siblings.map((s, idx) => sib(s.id, idx + 1));
+        pick = pickInsertPosition(siblings, 'a');
+      }
+      siblings = [...siblings, sib(`n${i}`, pick.position)].sort((x, y) => x.position - y.position);
+    }
+    const positions = siblings.map(s => s.position);
+    expect(new Set(positions).size).toBe(positions.length);
+    expect(siblings[0].id).toBe('a');
+    expect(siblings[siblings.length - 1].id).toBe('z');
+  });
+});

@@ -4,6 +4,7 @@ import { useAuth } from './contexts/AuthContext';
 import { LoginPage } from './pages/LoginPage';
 import { AppPage } from './pages/AppPage';
 import { useGlobalKeyboard } from './hooks/useUndo';
+import { useRealtimeSync } from './hooks/useRealtimeSync';
 
 function RequireAuth({ children }: { children: ReactNode }) {
   const { accessToken, isLoading } = useAuth();
@@ -17,6 +18,7 @@ function RequireAuth({ children }: { children: ReactNode }) {
 // Placed inside RequireAuth so shortcuts only fire when authenticated.
 function GlobalKeyboard() {
   useGlobalKeyboard();
+  useRealtimeSync();
   return null;
 }
 

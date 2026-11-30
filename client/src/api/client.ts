@@ -5,6 +5,12 @@ type RequestOptions = Omit<RequestInit, 'headers'> & {
 };
 
 class ApiClient {
+  /** Identifies this tab in realtime events, so it can ignore echoes of its own changes. */
+  readonly clientId: string =
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : Math.random().toString(36).slice(2);
+
   private accessToken: string | null = null;
   private refreshHandler: (() => Promise<string | null>) | null = null;
   private logoutHandler: (() => void) | null = null;
@@ -12,6 +18,23 @@ class ApiClient {
 
   setToken(token: string | null) {
     this.accessToken = token;
+  }
+
+  getToken(): string | null {
+    return this.accessToken;
+  }
+
+  /** Runs the shared refresh flow (same lock as the 401 interceptor). Returns the new token or null. */
+  async refreshAccessToken(): Promise<string | null> {
+    if (!this.refreshHandler) return null;
+    if (!this.refreshPromise) {
+      this.refreshPromise = this.refreshHandler().finally(() => {
+        this.refreshPromise = null;
+      });
+    }
+    const token = await this.refreshPromise;
+    if (token) this.setToken(token);
+    return token;
   }
 
   setRefreshHandler(handler: (() => Promise<string | null>) | null) {
@@ -49,6 +72,7 @@ class ApiClient {
   async request<T>(path: string, options: RequestOptions = {}): Promise<T> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
+      'X-Client-Id': this.clientId,
       ...(options.headers ?? {}),
     };
 

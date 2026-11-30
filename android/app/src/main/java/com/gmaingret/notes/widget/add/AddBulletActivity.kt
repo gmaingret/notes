@@ -17,6 +17,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.SuggestionChip
+import com.gmaingret.notes.data.api.DocumentApi
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Button
@@ -69,6 +73,9 @@ class AddBulletActivity : ComponentActivity() {
     @Inject
     lateinit var createBulletUseCase: CreateBulletUseCase
 
+    @Inject
+    lateinit var documentApi: DocumentApi
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -83,7 +90,17 @@ class AddBulletActivity : ComponentActivity() {
 
         setContent {
             NotesTheme {
+                // "Add again" chips: past items of this list. Best effort — none offline.
+                var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
+                LaunchedEffect(docId) {
+                    suggestions = try {
+                        documentApi.getSuggestions(docId).map { it.content }
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                }
                 AddBulletDialog(
+                    suggestions = suggestions,
                     onConfirm = { text ->
                         lifecycleScope.launch {
                             val store = WidgetStateStore.getInstance(applicationContext)
@@ -135,10 +152,30 @@ class AddBulletActivity : ComponentActivity() {
  * Pressing Enter/Done with non-blank text calls [onConfirm] with the trimmed text.
  * Cancel button calls [onDismiss].
  */
+/** Normalises for matching: lowercase, accents removed ("Crème" matches "creme"). */
+internal fun foldForMatch(s: String): String =
+    java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{M}+"), "")
+        .lowercase()
+
+/**
+ * Suggestions to show for what is typed: all of them (most frequent first) when
+ * empty, otherwise those containing the text, words starting with it first.
+ */
+internal fun filterSuggestions(all: List<String>, typed: String, max: Int = 8): List<String> {
+    val q = foldForMatch(typed.trim())
+    if (q.isEmpty()) return all.take(max)
+    val matches = all.filter { foldForMatch(it).contains(q) && foldForMatch(it) != q }
+    val (prefix, rest) = matches.partition { s -> foldForMatch(s).split(' ').any { it.startsWith(q) } }
+    return (prefix + rest).take(max)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AddBulletDialog(
     onConfirm: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    suggestions: List<String> = emptyList()
 ) {
     var text by remember { mutableStateOf("") }
     val focusRequester = remember { FocusRequester() }
@@ -176,6 +213,22 @@ internal fun AddBulletDialog(
                     .fillMaxWidth()
                     .focusRequester(focusRequester)
             )
+
+            val shown = filterSuggestions(suggestions, text)
+            if (shown.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    shown.forEach { suggestion ->
+                        // One tap adds it: the fastest path for recurring items.
+                        SuggestionChip(
+                            onClick = { onConfirm(suggestion) },
+                            label = { Text(suggestion) }
+                        )
+                    }
+                }
+            }
 
             Row(
                 modifier = Modifier
@@ -279,8 +332,14 @@ internal suspend fun performAddBullet(
             content = stripMarkdownSyntax(bullet.content),
             isComplete = bullet.isComplete
         )
-        // Replace temp bullet with real server bullet at the top
-        store.saveBullets(listOf(realBullet) + original)
+        // Swap the temp bullet for the real one in the CURRENT list: anything that
+        // changed meanwhile (a sync, a tick, a delete) must not be overwritten by the
+        // snapshot taken before the request.
+        val current = store.getBullets()
+        store.saveBullets(
+            if (current.any { it.id == tempId }) current.map { if (it.id == tempId) realBullet else it }
+            else listOf(realBullet) + current.filter { it.id != realBullet.id }
+        )
         store.saveDisplayState(DisplayState.CONTENT)
         store.clearMutation()
         NotesWidget.pushStateToGlance(context)
@@ -288,13 +347,13 @@ internal suspend fun performAddBullet(
     } else {
         val ex = result.exceptionOrNull()
         if (isAuthError(ex)) {
-            store.saveBullets(original)
+            store.saveBullets(store.getBullets().filter { it.id != tempId })
             store.saveDisplayState(DisplayState.SESSION_EXPIRED)
             store.clearMutation()
             NotesWidget.pushStateToGlance(context)
             AddBulletResult.AuthError
         } else {
-            store.saveBullets(original)
+            store.saveBullets(store.getBullets().filter { it.id != tempId })
             store.saveDisplayState(
                 if (original.isEmpty()) DisplayState.EMPTY else DisplayState.CONTENT
             )

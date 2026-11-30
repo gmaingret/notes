@@ -13,6 +13,17 @@ data class WidgetBullet(
 )
 
 /**
+ * A bullet just deleted from the widget whose DELETE has not run yet: the widget
+ * shows "Undo" until the delayed delete executes (see DeleteBulletActionCallback).
+ */
+data class WidgetUndo(
+    val bulletId: String,
+    val content: String,
+    val isComplete: Boolean,
+    val index: Int
+)
+
+/**
  * All possible display states for the Notes widget.
  *
  * Transitions:
@@ -31,14 +42,16 @@ sealed interface WidgetUiState {
     /** Document selected and fetched, but contains no root-level bullets. */
     data class Empty(
         val documentId: String,
-        val documentTitle: String
+        val documentTitle: String,
+        val undo: WidgetUndo? = null
     ) : WidgetUiState
 
     /** Successfully loaded with at least one root bullet. */
     data class Content(
         val documentId: String,
         val documentTitle: String,
-        val bullets: List<WidgetBullet>
+        val bullets: List<WidgetBullet>,
+        val undo: WidgetUndo? = null
     ) : WidgetUiState
 
     /** Network or server error (not 401/404). */

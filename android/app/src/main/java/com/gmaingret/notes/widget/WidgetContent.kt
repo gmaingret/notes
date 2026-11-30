@@ -99,18 +99,33 @@ fun WidgetContent(uiState: WidgetUiState, context: Context) {
 
 @androidx.compose.runtime.Composable
 fun ContentView(state: WidgetUiState.Content, context: Context) {
+    // Shopping-list order: ticked items sink to the bottom, otherwise keep list order.
+    val ordered = sortDoneLast(state.bullets)
+    val doneCount = state.bullets.count { it.isComplete }
     Column(modifier = GlanceModifier.fillMaxSize()) {
         LazyColumn(modifier = GlanceModifier.defaultWeight().fillMaxWidth()) {
-            items(state.bullets) { bullet ->
+            items(ordered) { bullet ->
                 BulletRow(bullet = bullet, context = context, documentId = state.documentId)
             }
         }
-        FooterRow(documentId = state.documentId, context = context)
+        FooterRow(
+            documentId = state.documentId,
+            context = context,
+            doneCount = doneCount,
+            undo = state.undo
+        )
     }
 }
 
+/** Unticked items first, ticked last; stable, so each group keeps its list order. */
+fun sortDoneLast(bullets: List<WidgetBullet>): List<WidgetBullet> = bullets.sortedBy { it.isComplete }
+
+/**
+ * Footer: "Undo" for the last delete (until it is sent), "Clear done (N)" when
+ * items are ticked, and the add button. All targets are at least 48dp tall.
+ */
 @androidx.compose.runtime.Composable
-fun FooterRow(documentId: String, context: Context) {
+fun FooterRow(documentId: String, context: Context, doneCount: Int = 0, undo: WidgetUndo? = null) {
     val addIntent = Intent(context, AddBulletActivity::class.java).apply {
         flags = FLAG_ACTIVITY_NEW_TASK
         putExtra("doc_id", documentId)
@@ -123,22 +138,59 @@ fun FooterRow(documentId: String, context: Context) {
                 .height(1.dp)
                 .background(GlanceTheme.colors.outline)
         ) {}
-        Box(
-            modifier = GlanceModifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp)
-                .clickable(actionStartActivity(addIntent)),
-            contentAlignment = Alignment.Center
+        Row(
+            modifier = GlanceModifier.fillMaxWidth().height(48.dp).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "+",
-                style = TextStyle(
-                    fontSize = 28.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = GlanceTheme.colors.primary
+            if (undo != null) {
+                FooterAction(
+                    label = "Undo",
+                    modifier = GlanceModifier.clickable(
+                        actionRunCallback<UndoDeleteActionCallback>(
+                            actionParametersOf(UndoDeleteActionCallback.BULLET_ID_PARAM to undo.bulletId)
+                        )
+                    )
                 )
-            )
+            } else if (doneCount > 0) {
+                FooterAction(
+                    label = "Clear done ($doneCount)",
+                    modifier = GlanceModifier.clickable(actionRunCallback<ClearDoneActionCallback>())
+                )
+            }
+            Spacer(GlanceModifier.defaultWeight())
+            Box(
+                modifier = GlanceModifier
+                    .size(48.dp)
+                    .clickable(actionStartActivity(addIntent)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "+",
+                    style = TextStyle(
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = GlanceTheme.colors.primary
+                    )
+                )
+            }
         }
+    }
+}
+
+@androidx.compose.runtime.Composable
+private fun FooterAction(label: String, modifier: GlanceModifier) {
+    Box(
+        modifier = modifier.height(48.dp).padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = TextStyle(
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = GlanceTheme.colors.primary
+            )
+        )
     }
 }
 
@@ -148,58 +200,68 @@ fun BulletRow(bullet: WidgetBullet, context: Context, documentId: String) {
         flags = FLAG_ACTIVITY_NEW_TASK or FLAG_ACTIVITY_CLEAR_TOP
         putExtra(OPEN_DOCUMENT_ID, documentId)
     }
-    val dotColor: ColorProvider = if (bullet.isComplete) {
-        ColorProvider(Color(0xFF9CA3AF))
-    } else {
-        GlanceTheme.colors.primary
-    }
-    val textColor: ColorProvider = if (bullet.isComplete) {
-        ColorProvider(Color(0xFF9CA3AF))
-    } else {
-        GlanceTheme.colors.onSurface
-    }
+    val mutedColor = ColorProvider(Color(0xFF9CA3AF))
+    val textColor: ColorProvider = if (bullet.isComplete) mutedColor else GlanceTheme.colors.onSurface
     val textDecoration = if (bullet.isComplete) TextDecoration.LineThrough else TextDecoration.None
 
-    // Outer row: no row-level clickable so the x icon's own clickable is not overridden.
-    // Dot + text are wrapped in an inner row with their own clickable (opens app).
-    // The x icon has its own clickable (triggers delete callback).
+    // Three separate targets (no row-level clickable, which would swallow them):
+    //   â / â  tick or untick      text  open the document      Ã  delete (with Undo)
     Row(
         modifier = GlanceModifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 0.dp),
+            .padding(start = 4.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Inner row: dot + text — tapping opens the document in the app
-        Row(
-            modifier = GlanceModifier
-                .defaultWeight()
-                .clickable(actionStartActivity(openAppIntent)),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Bullet dot
-            Box(
-                modifier = GlanceModifier
-                    .size(10.dp)
-                    .cornerRadius(5.dp)
-                    .background(dotColor)
-            ) {}
-            Spacer(GlanceModifier.width(8.dp))
-            Text(
-                text = bullet.content,
-                maxLines = 1,
-                style = TextStyle(
-                    fontSize = 18.sp,
-                    color = textColor,
-                    textDecoration = textDecoration
-                ),
-                modifier = GlanceModifier.defaultWeight()
-            )
-        }
-        Spacer(GlanceModifier.width(4.dp))
-        // Delete icon — always visible, bare x, same color as bullet text
         Box(
             modifier = GlanceModifier
-                .padding(8.dp)
+                .size(44.dp)
+                .clickable(
+                    actionRunCallback<ToggleCompleteActionCallback>(
+                        actionParametersOf(
+                            ToggleCompleteActionCallback.BULLET_ID_PARAM to bullet.id,
+                            ToggleCompleteActionCallback.NEW_STATE_PARAM to !bullet.isComplete
+                        )
+                    )
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (bullet.isComplete) {
+                Text(text = "â", style = TextStyle(fontSize = 18.sp, color = mutedColor))
+            } else {
+                // Hollow ring reads as "tap to tick"
+                Box(
+                    modifier = GlanceModifier
+                        .size(18.dp)
+                        .cornerRadius(9.dp)
+                        .background(GlanceTheme.colors.primary)
+                        .padding(2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = GlanceModifier
+                            .size(14.dp)
+                            .cornerRadius(7.dp)
+                            .background(GlanceTheme.colors.widgetBackground)
+                    ) {}
+                }
+            }
+        }
+        Text(
+            text = bullet.content,
+            maxLines = 1,
+            style = TextStyle(
+                fontSize = 18.sp,
+                color = textColor,
+                textDecoration = textDecoration
+            ),
+            modifier = GlanceModifier
+                .defaultWeight()
+                .padding(vertical = 10.dp)
+                .clickable(actionStartActivity(openAppIntent))
+        )
+        Box(
+            modifier = GlanceModifier
+                .size(44.dp)
                 .clickable(
                     actionRunCallback<DeleteBulletActionCallback>(
                         actionParametersOf(
@@ -210,7 +272,7 @@ fun BulletRow(bullet: WidgetBullet, context: Context, documentId: String) {
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = "\u00D7",
+                text = "Ã",
                 style = TextStyle(
                     fontSize = 22.sp,
                     color = textColor
@@ -285,14 +347,14 @@ fun EmptyContent(state: WidgetUiState.Empty, context: Context) {
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = "No bullets yet",
+                text = "Nothing here yet — tap + to add",
                 style = TextStyle(
                     fontSize = 14.sp,
                     color = GlanceTheme.colors.onSurfaceVariant
                 )
             )
         }
-        FooterRow(documentId = state.documentId, context = context)
+        FooterRow(documentId = state.documentId, context = context, undo = state.undo)
     }
 }
 
@@ -306,7 +368,7 @@ fun ErrorContent(message: String) {
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                text = "Couldn't load",
+                text = "Couldn't reach the server",
                 style = TextStyle(
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,

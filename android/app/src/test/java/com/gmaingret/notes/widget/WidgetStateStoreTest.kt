@@ -223,6 +223,44 @@ class WidgetStateStoreTest {
     }
 
     // ---------------------------------------------------------------------------
+    // Pending ticks and Undo
+    // ---------------------------------------------------------------------------
+
+    @Test
+    fun `a widget tick survives a refresh fetched before the PATCH`() = runTest {
+        store.saveBullets(listOf(milk, raisins))
+        store.setPendingComplete("b1", true)
+
+        // Server list still has milk unticked
+        val saved = store.saveBullets(listOf(milk, raisins))
+        assertEquals(true, saved.first { it.id == "b1" }.isComplete)
+
+        store.resolvePendingComplete("b1")
+        assertEquals(false, store.saveBullets(listOf(milk)).single().isComplete)
+    }
+
+    @Test
+    fun `a refused tick rolls back to the previous state`() = runTest {
+        store.saveBullets(listOf(milk))
+        store.setPendingComplete("b1", true)
+        val after = store.resolvePendingComplete("b1", rollbackTo = false)
+        assertEquals(false, after.single().isComplete)
+    }
+
+    @Test
+    fun `last deleted is stored and only cleared for the same bullet`() = runTest {
+        val undo = WidgetUndo("b2", "raisin secs", true, 1)
+        store.saveLastDeleted(undo)
+        assertEquals(undo, store.getLastDeleted())
+
+        store.clearLastDeleted("other")
+        assertEquals(undo, store.getLastDeleted())
+
+        store.clearLastDeleted("b2")
+        assertNull(store.getLastDeleted())
+    }
+
+    // ---------------------------------------------------------------------------
     // New tests — clearAll
     // ---------------------------------------------------------------------------
 

@@ -26,9 +26,6 @@ class DeleteBulletWorker(
 
     companion object {
         const val KEY_BULLET_ID = "bullet_id"
-        const val KEY_ORIGINAL_INDEX = "original_index"
-        const val KEY_ORIGINAL_CONTENT = "original_content"
-        const val KEY_ORIGINAL_COMPLETE = "original_complete"
     }
 
     override suspend fun doWork(): Result {
@@ -49,7 +46,10 @@ class DeleteBulletWorker(
         return if (result.isSuccess || isNotFound(result.exceptionOrNull())) {
             // 404 = already gone on the server: the goal is reached, don't roll back.
             WidgetDebugLog.log(context, TAG, "API delete SUCCESS for $bulletId")
-            WidgetStateStore.getInstance(context).resolvePendingDelete(bulletId)
+            val store = WidgetStateStore.getInstance(context)
+            store.resolvePendingDelete(bulletId)
+            store.clearLastDeleted(bulletId) // the Undo window is over
+            NotesWidget.pushStateToGlance(context)
             Result.success()
         } else {
             val ex = result.exceptionOrNull()
@@ -77,20 +77,20 @@ class DeleteBulletWorker(
     }
 
     /**
-     * Puts only the deleted bullet back (at its original position) and clears its
-     * pending delete. Other bullets — including ones deleted since — are untouched.
+     * Puts the deleted bullet back and clears its pending delete. Other bullets —
+     * including ones deleted since — are untouched. When the Undo entry still
+     * describes this bullet it is restored in place at once; otherwise clearing the
+     * pending delete lets the next sync bring it back from the server.
      */
     private suspend fun rollback(context: Context, store: WidgetStateStore) {
         val bulletId = inputData.getString(KEY_BULLET_ID) ?: return
-        val content = inputData.getString(KEY_ORIGINAL_CONTENT)
-        val restore = content?.let {
-            WidgetBullet(id = bulletId, content = it, isComplete = inputData.getBoolean(KEY_ORIGINAL_COMPLETE, false))
-        }
+        val undo = store.getLastDeleted()?.takeIf { it.bulletId == bulletId }
         val bullets = store.resolvePendingDelete(
             bulletId,
-            restore = restore,
-            restoreIndex = inputData.getInt(KEY_ORIGINAL_INDEX, 0)
+            restore = undo?.let { WidgetBullet(bulletId, it.content, it.isComplete) },
+            restoreIndex = undo?.index ?: 0
         )
+        store.clearLastDeleted(bulletId)
         store.saveDisplayState(if (bullets.isEmpty()) DisplayState.EMPTY else DisplayState.CONTENT)
         WidgetDebugLog.warn(context, TAG, "rolled back $bulletId — ${bullets.size} bullets")
     }

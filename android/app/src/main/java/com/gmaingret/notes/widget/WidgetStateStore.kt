@@ -58,6 +58,8 @@ class WidgetStateStore private constructor(
         private val BULLETS_KEY = stringPreferencesKey("bullets_json")
         private val DOC_TITLE_KEY = stringPreferencesKey("doc_title")
         private val PENDING_DELETES_KEY = stringPreferencesKey("pending_deletes")
+        private val PENDING_COMPLETES_KEY = stringPreferencesKey("pending_completes")
+        private val LAST_DELETED_KEY = stringPreferencesKey("last_deleted")
 
         /**
          * How long a pending delete keeps hiding its bullet if the delete worker never
@@ -198,17 +200,127 @@ class WidgetStateStore private constructor(
      * refresh fetched before the DELETE reached the server can never bring a
      * just-deleted bullet back.
      *
-     * @return the list actually stored (after removing pending deletes).
+     * Pending check/uncheck taps from the widget are applied the same way, so a
+     * refresh cannot flip a just-ticked item back either.
+     *
+     * @return the list actually stored (after applying pending deletes and ticks).
      */
     suspend fun saveBullets(bullets: List<WidgetBullet>): List<WidgetBullet> {
         var saved = bullets
         context.widgetStateDataStore.edit { prefs ->
-            val pending = readPendingDeletes(prefs[PENDING_DELETES_KEY]).keys
-            saved = bullets.filter { it.id !in pending }
+            saved = applyPending(bullets, prefs)
             val json = Gson().toJson(saved)
             prefs[BULLETS_KEY] = EncryptedDataStoreFactory.encrypt(aead, json, "bullets_json")
         }
         return saved
+    }
+
+    private fun applyPending(
+        bullets: List<WidgetBullet>,
+        prefs: androidx.datastore.preferences.core.Preferences
+    ): List<WidgetBullet> {
+        val deletes = readPendingDeletes(prefs[PENDING_DELETES_KEY]).keys
+        val completes = readPendingCompletes(prefs[PENDING_COMPLETES_KEY])
+        return bullets
+            .filter { it.id !in deletes }
+            .map { b -> completes[b.id]?.let { b.copy(isComplete = it.first) } ?: b }
+    }
+
+    // ---------------------------------------------------------------------------
+    // Pending check/uncheck (persisted)
+    // ---------------------------------------------------------------------------
+
+    /**
+     * Records a widget tick/untick of [bulletId] and applies it to the cached list,
+     * in one transaction. Kept until [resolvePendingComplete].
+     *
+     * @return the cached list after the change.
+     */
+    suspend fun setPendingComplete(
+        bulletId: String,
+        isComplete: Boolean,
+        now: Long = System.currentTimeMillis()
+    ): List<WidgetBullet> {
+        var current = emptyList<WidgetBullet>()
+        context.widgetStateDataStore.edit { prefs ->
+            val pending = readPendingCompletes(prefs[PENDING_COMPLETES_KEY]).toMutableMap()
+            pending[bulletId] = isComplete to now
+            prefs[PENDING_COMPLETES_KEY] = writePendingCompletes(pending)
+            current = applyPending(decodeBullets(prefs[BULLETS_KEY]), prefs)
+            prefs[BULLETS_KEY] = EncryptedDataStoreFactory.encrypt(aead, Gson().toJson(current), "bullets_json")
+        }
+        return current
+    }
+
+    /**
+     * Clears the pending tick for [bulletId]. With [rollbackTo] (the server refused
+     * it), the cached bullet is set back to that value.
+     */
+    suspend fun resolvePendingComplete(bulletId: String, rollbackTo: Boolean? = null): List<WidgetBullet> {
+        var current = emptyList<WidgetBullet>()
+        context.widgetStateDataStore.edit { prefs ->
+            val pending = readPendingCompletes(prefs[PENDING_COMPLETES_KEY]).toMutableMap()
+            pending.remove(bulletId)
+            prefs[PENDING_COMPLETES_KEY] = writePendingCompletes(pending)
+            current = decodeBullets(prefs[BULLETS_KEY]).map {
+                if (it.id == bulletId && rollbackTo != null) it.copy(isComplete = rollbackTo) else it
+            }
+            prefs[BULLETS_KEY] = EncryptedDataStoreFactory.encrypt(aead, Gson().toJson(current), "bullets_json")
+        }
+        return current
+    }
+
+    private val pendingCompletesType = object : TypeToken<Map<String, List<Any>>>() {}.type
+
+    /** id → (isComplete, recordedAt). Entries older than [PENDING_DELETE_TTL_MS] are dropped. */
+    private fun readPendingCompletes(
+        encrypted: String?,
+        now: Long = System.currentTimeMillis()
+    ): Map<String, Pair<Boolean, Long>> {
+        if (encrypted == null) return emptyMap()
+        val json = EncryptedDataStoreFactory.decrypt(aead, encrypted, "pending_completes") ?: return emptyMap()
+        val raw: Map<String, List<Any>> = try {
+            Gson().fromJson(json, pendingCompletesType) ?: emptyMap()
+        } catch (_: Exception) {
+            emptyMap()
+        }
+        return raw.mapNotNull { (id, v) ->
+            val done = v.getOrNull(0) as? Boolean ?: return@mapNotNull null
+            val at = (v.getOrNull(1) as? Number)?.toLong() ?: return@mapNotNull null
+            if (now - at < PENDING_DELETE_TTL_MS) id to (done to at) else null
+        }.toMap()
+    }
+
+    private fun writePendingCompletes(pending: Map<String, Pair<Boolean, Long>>): String =
+        EncryptedDataStoreFactory.encrypt(
+            aead,
+            Gson().toJson(pending.mapValues { (_, v) -> listOf(v.first, v.second) }),
+            "pending_completes"
+        )
+
+    // ---------------------------------------------------------------------------
+    // Last deleted bullet (for the widget's Undo)
+    // ---------------------------------------------------------------------------
+
+    suspend fun saveLastDeleted(undo: WidgetUndo) {
+        val encrypted = EncryptedDataStoreFactory.encrypt(aead, Gson().toJson(undo), "last_deleted")
+        context.widgetStateDataStore.edit { it[LAST_DELETED_KEY] = encrypted }
+    }
+
+    suspend fun getLastDeleted(): WidgetUndo? {
+        val encrypted = context.widgetStateDataStore.data.firstOrNull()?.get(LAST_DELETED_KEY) ?: return null
+        val json = EncryptedDataStoreFactory.decrypt(aead, encrypted, "last_deleted") ?: return null
+        return try { Gson().fromJson(json, WidgetUndo::class.java) } catch (_: Exception) { null }
+    }
+
+    /** Clears the Undo entry, only if it still refers to [bulletId] (a newer delete may have replaced it). */
+    suspend fun clearLastDeleted(bulletId: String) {
+        context.widgetStateDataStore.edit { prefs ->
+            val encrypted = prefs[LAST_DELETED_KEY] ?: return@edit
+            val json = EncryptedDataStoreFactory.decrypt(aead, encrypted, "last_deleted")
+            val current = try { Gson().fromJson(json, WidgetUndo::class.java) } catch (_: Exception) { null }
+            if (current == null || current.bulletId == bulletId) prefs.remove(LAST_DELETED_KEY)
+        }
     }
 
     /**

@@ -11,5 +11,8 @@ import com.google.gson.annotations.SerializedName
  */
 data class RefreshResponse(
     @SerializedName("accessToken")
-    val accessToken: String
+    val accessToken: String,
+    // Present when the server rotates refresh tokens; must replace the stored one.
+    @SerializedName("refreshToken")
+    val refreshToken: String? = null
 )

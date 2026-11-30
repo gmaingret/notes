@@ -137,9 +137,10 @@ class WidgetSyncWorker @AssistedInject constructor(
         // Step 6: Persist title, bullets, and display state
         WidgetDebugLog.log(applicationContext, TAG, "writing ${rootBullets.size} bullets to store, ids=${rootBullets.map { it.id }}")
         widgetStateStore.saveDocumentTitle(document.title)
-        widgetStateStore.saveBullets(rootBullets)
+        // saveBullets drops bullets whose widget delete is still pending
+        val saved = widgetStateStore.saveBullets(rootBullets)
         widgetStateStore.saveDisplayState(
-            if (rootBullets.isEmpty()) DisplayState.EMPTY else DisplayState.CONTENT
+            if (saved.isEmpty()) DisplayState.EMPTY else DisplayState.CONTENT
         )
 
         // Step 7: Trigger widget re-render from cached state

@@ -26,9 +26,9 @@ class DeleteBulletWorker(
 
     companion object {
         const val KEY_BULLET_ID = "bullet_id"
-        const val KEY_ORIGINAL_IDS = "original_ids"
-        const val KEY_ORIGINAL_CONTENTS = "original_contents"
-        const val KEY_ORIGINAL_COMPLETES = "original_completes"
+        const val KEY_ORIGINAL_INDEX = "original_index"
+        const val KEY_ORIGINAL_CONTENT = "original_content"
+        const val KEY_ORIGINAL_COMPLETE = "original_complete"
     }
 
     override suspend fun doWork(): Result {
@@ -46,8 +46,10 @@ class DeleteBulletWorker(
 
         val result = deleteBulletUseCase.invoke(bulletId)
 
-        return if (result.isSuccess) {
+        return if (result.isSuccess || isNotFound(result.exceptionOrNull())) {
+            // 404 = already gone on the server: the goal is reached, don't roll back.
             WidgetDebugLog.log(context, TAG, "API delete SUCCESS for $bulletId")
+            WidgetStateStore.getInstance(context).resolvePendingDelete(bulletId)
             Result.success()
         } else {
             val ex = result.exceptionOrNull()
@@ -74,18 +76,26 @@ class DeleteBulletWorker(
         }
     }
 
+    /**
+     * Puts only the deleted bullet back (at its original position) and clears its
+     * pending delete. Other bullets — including ones deleted since — are untouched.
+     */
     private suspend fun rollback(context: Context, store: WidgetStateStore) {
-        val ids = inputData.getStringArray(KEY_ORIGINAL_IDS) ?: return
-        val contents = inputData.getStringArray(KEY_ORIGINAL_CONTENTS) ?: return
-        val completes = inputData.getBooleanArray(KEY_ORIGINAL_COMPLETES) ?: return
-
-        val originalBullets = ids.mapIndexed { i, id ->
-            WidgetBullet(id = id, content = contents[i], isComplete = completes[i])
+        val bulletId = inputData.getString(KEY_BULLET_ID) ?: return
+        val content = inputData.getString(KEY_ORIGINAL_CONTENT)
+        val restore = content?.let {
+            WidgetBullet(id = bulletId, content = it, isComplete = inputData.getBoolean(KEY_ORIGINAL_COMPLETE, false))
         }
-        store.saveBullets(originalBullets)
-        store.saveDisplayState(if (originalBullets.isEmpty()) DisplayState.EMPTY else DisplayState.CONTENT)
-        WidgetDebugLog.warn(context, TAG, "rolled back to ${originalBullets.size} bullets")
+        val bullets = store.resolvePendingDelete(
+            bulletId,
+            restore = restore,
+            restoreIndex = inputData.getInt(KEY_ORIGINAL_INDEX, 0)
+        )
+        store.saveDisplayState(if (bullets.isEmpty()) DisplayState.EMPTY else DisplayState.CONTENT)
+        WidgetDebugLog.warn(context, TAG, "rolled back $bulletId — ${bullets.size} bullets")
     }
+
+    private fun isNotFound(e: Throwable?): Boolean = e is HttpException && e.code() == 404
 
     private fun isAuthError(e: Throwable?): Boolean {
         if (e == null) return false

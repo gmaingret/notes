@@ -68,6 +68,8 @@ class WidgetSyncTriggerTest {
     @Before
     fun setUp() {
         widgetStateStore = mockk(relaxed = true)
+        // saveBullets returns what it stored; with no pending deletes that is its input
+        coEvery { widgetStateStore.saveBullets(any()) } answers { firstArg() }
         entryPoint = mockk()
         bulletRepository = mockk()
         documentRepository = mockk()

@@ -57,6 +57,16 @@ class WidgetStateStore private constructor(
         private val DISPLAY_STATE_KEY = stringPreferencesKey("display_state")
         private val BULLETS_KEY = stringPreferencesKey("bullets_json")
         private val DOC_TITLE_KEY = stringPreferencesKey("doc_title")
+        private val PENDING_DELETES_KEY = stringPreferencesKey("pending_deletes")
+
+        /**
+         * How long a pending delete keeps hiding its bullet if the delete worker never
+         * reports back (process killed and work lost). Normally the worker clears the
+         * entry within seconds; this is only a safety net so nothing stays hidden forever.
+         */
+        internal const val PENDING_DELETE_TTL_MS = 24 * 60 * 60 * 1000L
+
+        private val pendingMapType = object : TypeToken<Map<String, Long>>() {}.type
 
         @Volatile
         private var instance: WidgetStateStore? = null
@@ -183,15 +193,22 @@ class WidgetStateStore private constructor(
     /**
      * Persists the cached list of bullets serialized as JSON with Gson, encrypted with Tink.
      *
-     * Written by WidgetSyncWorker after each background sync. Read by NotesWidget
-     * to render immediately from cache without a network call.
+     * Bullets with a pending widget delete are dropped before writing. The filter runs
+     * inside the same DataStore transaction that reads the pending set, so a server
+     * refresh fetched before the DELETE reached the server can never bring a
+     * just-deleted bullet back.
+     *
+     * @return the list actually stored (after removing pending deletes).
      */
-    suspend fun saveBullets(bullets: List<WidgetBullet>) {
-        val json = Gson().toJson(bullets)
-        val encrypted = EncryptedDataStoreFactory.encrypt(aead, json, "bullets_json")
+    suspend fun saveBullets(bullets: List<WidgetBullet>): List<WidgetBullet> {
+        var saved = bullets
         context.widgetStateDataStore.edit { prefs ->
-            prefs[BULLETS_KEY] = encrypted
+            val pending = readPendingDeletes(prefs[PENDING_DELETES_KEY]).keys
+            saved = bullets.filter { it.id !in pending }
+            val json = Gson().toJson(saved)
+            prefs[BULLETS_KEY] = EncryptedDataStoreFactory.encrypt(aead, json, "bullets_json")
         }
+        return saved
     }
 
     /**
@@ -204,6 +221,97 @@ class WidgetStateStore private constructor(
             ?: return emptyList()
         val type = object : TypeToken<List<WidgetBullet>>() {}.type
         return Gson().fromJson(json, type) ?: emptyList()
+    }
+
+    // ---------------------------------------------------------------------------
+    // Pending deletes (persisted, survive process death)
+    // ---------------------------------------------------------------------------
+
+    /**
+     * Records that [bulletId] was deleted from the widget and removes it from the
+     * cached list, in one transaction. Until [resolvePendingDelete] is called, every
+     * [saveBullets] (server refreshes included) keeps this bullet out of the widget.
+     *
+     * @return the cached list after removal.
+     */
+    suspend fun addPendingDelete(
+        bulletId: String,
+        now: Long = System.currentTimeMillis()
+    ): List<WidgetBullet> {
+        var remaining = emptyList<WidgetBullet>()
+        context.widgetStateDataStore.edit { prefs ->
+            val pending = readPendingDeletes(prefs[PENDING_DELETES_KEY]).toMutableMap()
+            pending[bulletId] = now
+            prefs[PENDING_DELETES_KEY] = writePendingDeletes(pending)
+
+            remaining = decodeBullets(prefs[BULLETS_KEY]).filter { it.id != bulletId }
+            prefs[BULLETS_KEY] = EncryptedDataStoreFactory.encrypt(
+                aead, Gson().toJson(remaining), "bullets_json"
+            )
+        }
+        return remaining
+    }
+
+    /**
+     * Clears the pending delete for [bulletId]. Call once the server confirmed the
+     * delete, or when giving up on it (then pass [restore] to put the bullet back
+     * at [restoreIndex], without touching any other bullet in the cache).
+     *
+     * @return the cached list after the change.
+     */
+    suspend fun resolvePendingDelete(
+        bulletId: String,
+        restore: WidgetBullet? = null,
+        restoreIndex: Int = 0
+    ): List<WidgetBullet> {
+        var current = emptyList<WidgetBullet>()
+        context.widgetStateDataStore.edit { prefs ->
+            val pending = readPendingDeletes(prefs[PENDING_DELETES_KEY]).toMutableMap()
+            pending.remove(bulletId)
+            prefs[PENDING_DELETES_KEY] = writePendingDeletes(pending)
+
+            current = decodeBullets(prefs[BULLETS_KEY])
+            if (restore != null && current.none { it.id == bulletId }) {
+                current = current.toMutableList().apply {
+                    add(restoreIndex.coerceIn(0, size), restore)
+                }
+                prefs[BULLETS_KEY] = EncryptedDataStoreFactory.encrypt(
+                    aead, Gson().toJson(current), "bullets_json"
+                )
+            }
+        }
+        return current
+    }
+
+    /** IDs currently hidden because their widget delete has not been confirmed yet. */
+    suspend fun getPendingDeleteIds(): Set<String> =
+        readPendingDeletes(context.widgetStateDataStore.data.firstOrNull()?.get(PENDING_DELETES_KEY)).keys
+
+    /** Decrypts the pending map and drops entries older than [PENDING_DELETE_TTL_MS]. */
+    private fun readPendingDeletes(
+        encrypted: String?,
+        now: Long = System.currentTimeMillis()
+    ): Map<String, Long> {
+        if (encrypted == null) return emptyMap()
+        val json = EncryptedDataStoreFactory.decrypt(aead, encrypted, "pending_deletes")
+            ?: return emptyMap()
+        val map: Map<String, Long> = try {
+            Gson().fromJson(json, pendingMapType) ?: emptyMap()
+        } catch (_: Exception) {
+            emptyMap()
+        }
+        return map.filterValues { now - it < PENDING_DELETE_TTL_MS }
+    }
+
+    private fun writePendingDeletes(pending: Map<String, Long>): String =
+        EncryptedDataStoreFactory.encrypt(aead, Gson().toJson(pending), "pending_deletes")
+
+    private fun decodeBullets(encrypted: String?): List<WidgetBullet> {
+        if (encrypted == null) return emptyList()
+        val json = EncryptedDataStoreFactory.decrypt(aead, encrypted, "bullets_json")
+            ?: return emptyList()
+        val type = object : TypeToken<List<WidgetBullet>>() {}.type
+        return try { Gson().fromJson(json, type) ?: emptyList() } catch (_: Exception) { emptyList() }
     }
 
     // ---------------------------------------------------------------------------

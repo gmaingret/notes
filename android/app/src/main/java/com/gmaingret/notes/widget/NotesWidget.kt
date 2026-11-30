@@ -85,8 +85,10 @@ class NotesWidget : GlanceAppWidget() {
                 // One-shot WorkManager sync will retry later
             }
 
-            // Persist to durable cache (for WorkManager / post-reboot)
-            store.saveBullets(bullets)
+            // Persist to durable cache (for WorkManager / post-reboot).
+            // saveBullets drops bullets whose widget delete is still pending.
+            bullets = store.saveBullets(bullets)
+            if (displayState == DisplayState.CONTENT && bullets.isEmpty()) displayState = DisplayState.EMPTY
             store.saveDisplayState(displayState)
             if (docTitle.isNotEmpty()) store.saveDocumentTitle(docTitle)
 

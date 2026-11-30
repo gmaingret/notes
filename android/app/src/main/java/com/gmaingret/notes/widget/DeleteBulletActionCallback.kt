@@ -35,18 +35,21 @@ class DeleteBulletActionCallback : ActionCallback {
 
         val store = WidgetStateStore.getInstance(context)
 
-        // Optimistic UI update — remove bullet from widget immediately
+        // Optimistic UI update — remove bullet from widget immediately.
+        // The bullet is recorded as a pending delete in the same transaction, so any
+        // server refresh that lands before the DELETE (periodic sync, app refresh)
+        // keeps it hidden instead of bringing it back.
         val originalBullets = store.getBullets()
-        val filtered = originalBullets.filter { it.id != bulletId }
+        val originalIndex = originalBullets.indexOfFirst { it.id == bulletId }
+        val original = originalBullets.getOrNull(originalIndex)
+        val filtered = store.addPendingDelete(bulletId)
         val newDisplayState = if (filtered.isEmpty()) DisplayState.EMPTY else DisplayState.CONTENT
         WidgetDebugLog.log(context, TAG, "optimistic: original=${originalBullets.size} filtered=${filtered.size} newState=$newDisplayState")
 
-        if (originalBullets.size == filtered.size) {
+        if (original == null) {
             WidgetDebugLog.warn(context, TAG, "bullet $bulletId NOT FOUND in cached list — ids: ${originalBullets.map { it.id }}")
         }
 
-        // Persist optimistic state
-        store.saveBullets(filtered)
         store.saveDisplayState(newDisplayState)
 
         try {
@@ -60,12 +63,14 @@ class DeleteBulletActionCallback : ActionCallback {
         // ActionCallback runs in a BroadcastReceiver-like context with strict
         // time and network restrictions. WorkManager has proper lifecycle guarantees
         // and will retry with backoff if the network is temporarily unavailable.
+        // Only the deleted bullet is kept for rollback: restoring a full snapshot of
+        // the list would also resurrect bullets deleted in the meantime.
         val workRequest = OneTimeWorkRequestBuilder<DeleteBulletWorker>()
             .setInputData(workDataOf(
                 DeleteBulletWorker.KEY_BULLET_ID to bulletId,
-                DeleteBulletWorker.KEY_ORIGINAL_IDS to originalBullets.map { it.id }.toTypedArray(),
-                DeleteBulletWorker.KEY_ORIGINAL_CONTENTS to originalBullets.map { it.content }.toTypedArray(),
-                DeleteBulletWorker.KEY_ORIGINAL_COMPLETES to originalBullets.map { it.isComplete }.toBooleanArray()
+                DeleteBulletWorker.KEY_ORIGINAL_INDEX to originalIndex,
+                DeleteBulletWorker.KEY_ORIGINAL_CONTENT to original?.content,
+                DeleteBulletWorker.KEY_ORIGINAL_COMPLETE to (original?.isComplete ?: false)
             ))
             .setConstraints(
                 Constraints.Builder()

@@ -32,8 +32,9 @@ internal suspend fun refreshWidgetIfDocMatches(
     when (uiState) {
         is WidgetUiState.Content -> {
             WidgetDebugLog.log(context, TAG, "writing ${uiState.bullets.size} bullets, ids=${uiState.bullets.map { it.id }}")
-            widgetStateStore.saveBullets(uiState.bullets)
-            widgetStateStore.saveDisplayState(DisplayState.CONTENT)
+            // saveBullets drops bullets whose widget delete is still pending
+            val saved = widgetStateStore.saveBullets(uiState.bullets)
+            widgetStateStore.saveDisplayState(if (saved.isEmpty()) DisplayState.EMPTY else DisplayState.CONTENT)
         }
         is WidgetUiState.Empty -> {
             WidgetDebugLog.log(context, TAG, "writing EMPTY (0 bullets)")

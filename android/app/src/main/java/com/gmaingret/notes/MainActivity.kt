@@ -117,8 +117,9 @@ class MainActivity : ComponentActivity() {
                 val widget = NotesWidget()
                 when (val result = widget.fetchWidgetData(entryPoint, docId)) {
                     is WidgetUiState.Content -> {
-                        store.saveBullets(result.bullets)
-                        store.saveDisplayState(DisplayState.CONTENT)
+                        // saveBullets drops bullets whose widget delete is still pending
+                        val saved = store.saveBullets(result.bullets)
+                        store.saveDisplayState(if (saved.isEmpty()) DisplayState.EMPTY else DisplayState.CONTENT)
                         store.saveDocumentTitle(result.documentTitle)
                     }
                     is WidgetUiState.Empty -> {
